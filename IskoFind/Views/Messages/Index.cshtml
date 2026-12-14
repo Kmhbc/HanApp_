@@ -1,0 +1,308 @@
+@model IskoFind.Models.MessagesViewModel
+@using IskoFind.Services
+@{
+    ViewData["Title"] = "Messages & Handover Inbox";
+    var user = Model.CurrentUser;
+    ViewData["NavUser"] = user;
+    ViewData["ActiveNav"] = "messages";
+    var active = Model.ActiveConversation;
+    var activeItem = Model.ActiveItem;
+    var claimant = Model.ClaimantUser ?? user;
+}
+
+<div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-8">
+    <partial name="_AppNavbar" />
+
+    <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 flex-1 flex flex-col">
+        <div class="hanapp-paper-card rounded-2xl overflow-hidden flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-[600px]">
+
+            <!-- Left Sidebar: Cream Paper Ledger of Handover Threads -->
+            <aside class="lg:col-span-4 min-w-0 border-b-2 lg:border-b-0 lg:border-r-2 border-dashed border-[#7A0000]/40 bg-[#FAF5E8] flex flex-col max-h-[280px] lg:max-h-none">
+                <div class="px-5 py-4 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex items-center justify-between">
+                    <div class="flex items-center gap-2.5">
+                        <span class="hanapp-pushpin-sm" aria-hidden="true"></span>
+                        <div>
+                            <h1 class="font-display font-bold text-lg tracking-tight">Direct Handover Inbox</h1>
+                            <p class="font-stats text-[10px] text-[#FAF5E8]/85 uppercase tracking-wider">Grouped by item report</p>
+                        </div>
+                    </div>
+                    <span class="font-stats px-2.5 py-0.5 rounded-full bg-[#E5B84B] text-[#1D120C] text-[11px] font-bold">
+                        @Model.Conversations.Count Chats
+                    </span>
+                </div>
+
+                <div class="divide-y divide-dashed divide-[#DEC29B] overflow-y-auto flex-1">
+                    @if (Model.Conversations.Count == 0)
+                    {
+                        <div class="p-8 text-center space-y-2">
+                            <p class="font-display text-base font-bold text-[#7A0000]">No active chats yet</p>
+                            <p class="text-xs text-[#4D2612] leading-relaxed">Click <strong>Claim</strong> or <strong>Found</strong> on any feed item to start a verified handover thread.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        @foreach (var conv in Model.Conversations)
+                        {
+                            var convItem = IskoFindStore.Items.FirstOrDefault(i => i.Id == conv.ItemId);
+                            var otherId = conv.Participants.FirstOrDefault(p => p != user.Id);
+                            var other = IskoFindStore.Users.FirstOrDefault(u => u.Id == otherId);
+                            var isSelected = active?.Id == conv.Id;
+                            var isUnread = conv.UnreadByUserIds.Contains(user.Id);
+                            var lastMsg = conv.Messages.LastOrDefault();
+
+                            var statusPill = conv.HandoverStatus switch
+                            {
+                                "Completed" => "bg-[#7A0000] text-[#E5B84B]",
+                                "Verified" => "bg-[#E5B84B] text-[#1D120C]",
+                                _ => "bg-[#DEC29B] text-[#4D2612]"
+                            };
+
+                            <a asp-controller="Messages" asp-action="Index" asp-route-id="@conv.Id"
+                               class="block p-4 transition-colors @(isSelected ? "bg-[#E5B84B]/25 border-l-4 border-[#7A0000]" : "hover:bg-[#FFFBF0]")">
+                                <div class="flex items-start justify-between gap-2">
+                                    <span class="font-display text-xs sm:text-sm font-bold text-[#7A0000] line-clamp-1">
+                                        @(convItem?.Title ?? "Item Thread")
+                                    </span>
+                                    <span class="font-stats px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider shrink-0 @statusPill">
+                                        @conv.HandoverStatus
+                                    </span>
+                                </div>
+                                <div class="flex items-center justify-between gap-2 mt-1">
+                                    <span class="text-[11px] font-semibold text-[#4D2612]">
+                                        With @(other?.FullName ?? "PUP Iskolar")
+                                    </span>
+                                    @if (isUnread)
+                                    {
+                                        <span class="hanapp-pushpin-sm" title="Unread"></span>
+                                    }
+                                </div>
+                                @if (lastMsg != null)
+                                {
+                                    <p class="text-[11px] text-[#4D2612]/75 mt-1 line-clamp-1">@lastMsg.Text</p>
+                                }
+                            </a>
+                        }
+                    }
+                </div>
+            </aside>
+
+            <!-- Right Area: Active Chat Thread Window -->
+            <section class="lg:col-span-8 min-w-0 flex flex-col bg-[#FFFBF0]">
+                @if (active == null)
+                {
+                    <div class="flex-1 hanapp-cork-board m-4 rounded-2xl flex flex-col items-center justify-center p-8 text-center">
+                        <div class="relative px-8 py-7 max-w-md">
+                            <img src="~/images/dashboard-stamp.svg"
+                                 onerror="this.onerror=null;this.src='/images/stamp-card.png';"
+                                 alt=""
+                                 class="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
+                                 aria-hidden="true" />
+                            <div class="relative z-10 space-y-3 flex flex-col items-center">
+                                <div class="w-12 h-12 rounded-full bg-[#7A0000] text-[#E5B84B] flex items-center justify-center shadow">
+                                    <i data-lucide="messages-square" class="w-6 h-6"></i>
+                                </div>
+                                <h2 class="font-display text-xl font-bold text-[#7A0000]">Select a Handover Thread</h2>
+                                <p class="text-xs font-medium text-[#4D2612] leading-relaxed">
+                                    Choose a conversation on the left or click Claim / Found on a bulletin post to verify PUP ownership and coordinate pickup.
+                                </p>
+                                <a asp-controller="Home" asp-action="Index" class="px-5 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold shadow">
+                                    Browse Campus Feed
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <!-- Pinned Polaroid Item Banner + Quick Action Triggers -->
+                    <div class="p-4 bg-[#FAF5E8] border-b-2 border-dashed border-[#7A0000]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="flex items-center gap-3">
+                            @if (!string.IsNullOrEmpty(activeItem?.Image))
+                            {
+                                <div class="bg-white p-1 pb-2 rounded-sm border border-[#DEC29B] shadow-sm shrink-0">
+                                    <img src="@activeItem.Image" alt="@activeItem.Title" class="w-11 h-11 object-contain bg-[#FAF5E8]/40" />
+                                </div>
+                            }
+                            <div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="font-display text-sm sm:text-base font-bold text-[#7A0000]">@(activeItem?.Title ?? "Item Handover")</span>
+                                    <span class="font-stats px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">
+                                        @active.HandoverStatus
+                                    </span>
+                                </div>
+                                <p class="font-stats text-[11px] text-[#4D2612] mt-0.5">
+                                    Location: <strong>@(activeItem?.Location ?? "PUP Campus")</strong> • Status: <strong>@(activeItem?.Status ?? "Pending")</strong>
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <button type="button" onclick="document.getElementById('id-verify-modal').classList.remove('hidden')"
+                                    class="px-3.5 py-1.5 rounded-full bg-[#E5B84B] hover:bg-[#f5c718] text-[#1D120C] border-[1.5px] border-[#7A0000] text-xs font-bold cursor-pointer">
+                                🪪 Verify PUP ID
+                            </button>
+
+                            @if (active.HandoverStatus != "Completed")
+                            {
+                                <form asp-controller="Messages" asp-action="VerifyHandover" method="post" class="inline">
+                                    <input type="hidden" name="conversationId" value="@active.Id" />
+                                    <input type="hidden" name="targetStatus" value="Completed" />
+                                    <button type="submit" class="px-3.5 py-1.5 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-[#FAF5E8] text-xs font-bold cursor-pointer">
+                                        ✓ Mark Completed
+                                    </button>
+                                </form>
+                            }
+
+                            <form asp-controller="Messages" asp-action="FlagDispute" method="post" class="inline">
+                                <input type="hidden" name="conversationId" value="@active.Id" />
+                                <button type="submit" class="px-3 py-1.5 rounded-full border-[1.5px] border-[#7A0000]/60 text-[#7A0000] hover:bg-[#DEC29B]/40 text-xs font-bold cursor-pointer">
+                                    ⚠️ Dispute
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <!-- Messages Scroll Area -->
+                    <div class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3.5 bg-[#FAF5E8]/55 max-h-[430px]">
+                        @foreach (var msg in active.Messages)
+                        {
+                            if (msg.IsSystemMessage)
+                            {
+                                <div class="flex justify-center">
+                                    <div class="max-w-lg px-4 py-2 rounded-xl bg-[#FBE59B]/85 border border-[#7A0000]/30 text-[11px] font-semibold text-[#4D2612] text-center shadow-sm">
+                                        @msg.Text
+                                    </div>
+                                </div>
+                            }
+                            else if (msg.SenderId == user.Id)
+                            {
+                                <div class="flex justify-end">
+                                    <div class="max-w-[78%] rounded-2xl rounded-tr-sm bg-[#7A0000] text-[#FAF5E8] px-4 py-2.5 shadow-sm border border-[#5C0000]">
+                                        <p class="text-xs sm:text-sm leading-relaxed">@msg.Text</p>
+                                        <span class="font-stats block text-[9px] text-[#E5B84B]/85 mt-1 text-right">@msg.Timestamp.ToLocalTime().ToString("MMM dd, h:mm tt")</span>
+                                    </div>
+                                </div>
+                            }
+                            else
+                            {
+                                var sender = IskoFindStore.Users.FirstOrDefault(u => u.Id == msg.SenderId);
+                                <div class="flex justify-start">
+                                    <div class="max-w-[78%] rounded-2xl rounded-tl-sm bg-white border-[1.5px] border-[#DEC29B] text-[#252525] px-4 py-2.5 shadow-sm">
+                                        <span class="font-stats block text-[10px] font-bold uppercase tracking-wide text-[#7A0000] mb-0.5">@(sender?.FullName ?? "PUP Iskolar")</span>
+                                        <p class="text-xs sm:text-sm leading-relaxed">@msg.Text</p>
+                                        <span class="font-stats block text-[9px] text-[#4D2612]/60 mt-1">@msg.Timestamp.ToLocalTime().ToString("MMM dd, h:mm tt")</span>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+
+                    <!-- Message Input Form (Rounded-Pill Input + Button) -->
+                    <form asp-controller="Messages" asp-action="Send" method="post"
+                          class="p-3 sm:p-4 border-t-2 border-dashed border-[#DEC29B] bg-[#FAF5E8] flex items-center gap-2">
+                        <input type="hidden" name="conversationId" value="@active.Id" />
+                        <input type="text" name="text" required placeholder="Type your message to coordinate handover..."
+                               class="hanapp-pill-input flex-1 min-w-0 min-h-[44px] px-4 py-2 text-xs sm:text-sm font-medium" />
+                        <button type="submit"
+                                class="shrink-0 min-h-[44px] px-5 sm:px-6 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs sm:text-sm font-bold shadow cursor-pointer transition-colors">
+                            Send
+                        </button>
+                    </form>
+                }
+            </section>
+        </div>
+    </main>
+</div>
+
+@if (active != null)
+{
+    <!-- IN-CHAT WORKFLOW MODAL: Official PUP ID Verification -->
+    <div id="id-verify-modal" class="hidden fixed inset-0 bg-black/65 z-50 flex items-center justify-center p-4" onclick="if (event.target === this) this.classList.add('hidden')">
+        <div class="bg-[#FAF5E8] border-2 border-[#7A0000] rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div class="px-6 py-4 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <span class="hanapp-pushpin-sm" aria-hidden="true"></span>
+                    <div>
+                        <h2 class="font-display text-lg font-bold tracking-tight">Official PUP ID Handover Verification</h2>
+                        <p class="text-[11px] text-[#FAF5E8]/85">Compare presented PUP ID against the registered Hanapp account</p>
+                    </div>
+                </div>
+                <button type="button" onclick="document.getElementById('id-verify-modal').classList.add('hidden')" class="text-white hover:text-[#E5B84B] font-bold px-2 cursor-pointer">✕</button>
+            </div>
+
+            <div class="overflow-y-auto p-6 space-y-5">
+                <!-- Side-by-Side Comparison Slips -->
+                <div class="grid sm:grid-cols-2 gap-4">
+                    <div class="bg-white rounded-xl border-2 border-[#DEC29B] p-4 space-y-2 shadow-sm">
+                        <span class="font-stats inline-block px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">
+                            Registered PUP Profile
+                        </span>
+                        <div class="text-xs space-y-1 text-[#4D2612]">
+                            <p><strong>Name:</strong> @claimant.FullName</p>
+                            <p><strong>PUP Student ID:</strong> <span class="font-stats">@claimant.StudentNumber</span></p>
+                            <p><strong>Email:</strong> @claimant.Email</p>
+                            <p><strong>College:</strong> @claimant.College</p>
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded-xl border-2 border-[#7A0000] p-4 space-y-2 shadow-sm">
+                        <span class="font-stats inline-block px-2.5 py-0.5 rounded-full bg-[#E5B84B] text-[#1D120C] text-[10px] font-bold uppercase tracking-wider">
+                            Presented ID for Handover
+                        </span>
+                        <div class="text-xs space-y-1 text-[#4D2612]">
+                            <p><strong>ID Name:</strong> @(string.IsNullOrWhiteSpace(active.SubmittedPupIdName) ? "Not yet submitted" : active.SubmittedPupIdName)</p>
+                            <p><strong>ID Number:</strong> <span class="font-stats">@(string.IsNullOrWhiteSpace(active.SubmittedPupIdNumber) ? "Not yet submitted" : active.SubmittedPupIdNumber)</span></p>
+                            <p><strong>Status:</strong> <strong class="font-stats text-[#7A0000]">@active.HandoverStatus</strong></p>
+                        </div>
+                        @if (!string.IsNullOrEmpty(active.SubmittedPupIdPhoto))
+                        {
+                            <div class="hanapp-polaroid mt-2">
+                                <img src="@active.SubmittedPupIdPhoto" alt="Submitted PUP ID" class="max-h-28 w-full object-contain rounded-sm bg-[#FAF5E8]/40" />
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <!-- Upload / Confirm Official PUP ID Form -->
+                <form asp-controller="Messages" asp-action="SubmitIdVerification" method="post" enctype="multipart/form-data"
+                      class="bg-white rounded-xl border-[1.5px] border-[#DEC29B] p-4 space-y-3 shadow-sm">
+                    <input type="hidden" name="conversationId" value="@active.Id" />
+                    <h3 class="font-stats text-xs font-bold uppercase tracking-wider text-[#7A0000]">Present / Update Official PUP ID</h3>
+                    <div class="grid sm:grid-cols-2 gap-3">
+                        <input type="text" name="submittedPupIdName" value="@(string.IsNullOrWhiteSpace(active.SubmittedPupIdName) ? user.FullName : active.SubmittedPupIdName)"
+                               required placeholder="Full Name on PUP ID"
+                               class="hanapp-pill-input px-4 py-2 text-xs font-medium" />
+                        <input type="text" name="submittedPupIdNumber" value="@(string.IsNullOrWhiteSpace(active.SubmittedPupIdNumber) ? user.StudentNumber : active.SubmittedPupIdNumber)"
+                               required placeholder="PUP Student No. (e.g. 2023-04812-MN-0)"
+                               class="hanapp-pill-input font-stats px-4 py-2 text-xs font-medium" />
+                    </div>
+                    <div>
+                        <label class="font-stats block text-[11px] font-bold text-[#4D2612] mb-1">Upload PUP ID Photo (Optional)</label>
+                        <input type="file" name="idPhotoFile" accept="image/*" class="text-xs w-full text-[#4D2612]" />
+                    </div>
+                    <button type="submit" class="px-5 py-2 rounded-full bg-[#E5B84B] hover:bg-[#f5c718] text-[#1D120C] border-[1.5px] border-[#7A0000] text-xs font-bold cursor-pointer">
+                        Submit / Confirm PUP ID
+                    </button>
+                </form>
+            </div>
+
+            <!-- Verify & Complete Footer -->
+            <div class="px-6 py-4 bg-[#FFFBF0] border-t-2 border-dashed border-[#DEC29B] flex flex-wrap items-center justify-end gap-2">
+                <form asp-controller="Messages" asp-action="VerifyHandover" method="post" class="inline">
+                    <input type="hidden" name="conversationId" value="@active.Id" />
+                    <input type="hidden" name="targetStatus" value="Verified" />
+                    <button type="submit" class="px-4 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold cursor-pointer">
+                        ✓ Confirm ID Match (Verified)
+                    </button>
+                </form>
+                <form asp-controller="Messages" asp-action="VerifyHandover" method="post" class="inline">
+                    <input type="hidden" name="conversationId" value="@active.Id" />
+                    <input type="hidden" name="targetStatus" value="Completed" />
+                    <button type="submit" class="px-4 py-2 rounded-full bg-[#E5B84B] hover:bg-[#f5c718] text-[#1D120C] border-[1.5px] border-[#7A0000] text-xs font-bold cursor-pointer">
+                        ✓ Complete Handover (Reunited)
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+}

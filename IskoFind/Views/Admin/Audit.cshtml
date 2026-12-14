@@ -1,0 +1,179 @@
+@model IskoFind.Models.AdminAuditViewModel
+@using IskoFind.Services
+@{
+    ViewData["Title"] = "User & Claim Verification Audit";
+    var user = Model.CurrentUser;
+    ViewData["NavUser"] = user;
+    ViewData["ActiveNav"] = "admin";
+}
+
+<div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-10">
+    <partial name="_AppNavbar" />
+
+    <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        <!-- Corkboard Audit Header with Scalloped Stamp Card -->
+        <section class="hanapp-cork-board rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="relative px-6 py-4 sm:px-7 sm:py-5 max-w-xl">
+                <img src="~/images/dashboard-stamp.svg"
+                     onerror="this.onerror=null;this.src='/images/stamp-card.png';"
+                     alt=""
+                     class="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
+                     aria-hidden="true" />
+                <div class="relative z-10">
+                    <span class="font-stats inline-block px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">
+                        Audit &amp; Compliance
+                    </span>
+                    <h1 class="font-display text-2xl font-bold tracking-tight text-[#7A0000] mt-1">User &amp; Claim Verification Audit</h1>
+                    <p class="text-xs font-medium text-[#4D2612] mt-0.5">Inspect disputed claims, compare submitted PUP IDs side-by-side, and issue warnings or suspensions.</p>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap gap-2 self-start sm:self-center">
+                <a asp-action="Index" class="px-4 py-2 rounded-full bg-[#FAF5E8] hover:bg-white text-[#7A0000] border-2 border-[#7A0000] text-xs font-bold shadow">
+                    ← Post Queue
+                </a>
+                <a asp-action="Audit" class="px-4 py-2 rounded-full bg-[#E5B84B] text-[#1D120C] border-2 border-[#7A0000] text-xs font-bold shadow">
+                    Claim &amp; User Audit
+                </a>
+            </div>
+        </section>
+
+        <!-- Section 1: Disputed & Pending Claims Side-by-Side PUP ID Audit -->
+        <section class="space-y-4">
+            <h2 class="font-display text-xl font-bold tracking-tight text-[#7A0000]">Claim &amp; PUP ID Verification Audit</h2>
+            @if (Model.Claims.Count == 0)
+            {
+                <div class="hanapp-paper-card border-dashed rounded-2xl p-8 text-center text-xs font-bold text-[#4D2612]">
+                    No claims in the audit queue.
+                </div>
+            }
+            else
+            {
+                <div class="grid gap-4">
+                    @foreach (var claim in Model.Claims)
+                    {
+                        var item = IskoFindStore.Items.FirstOrDefault(i => i.Id == claim.ItemId);
+                        var claimant = IskoFindStore.Users.FirstOrDefault(u => u.Id == claim.ClaimantId);
+                        <div class="hanapp-paper-card rounded-2xl p-5 space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-dashed border-[#DEC29B]">
+                                <div>
+                                    <span class="font-stats px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider @(claim.IsDisputed ? "bg-[#7A0000] text-[#E5B84B]" : "bg-[#E5B84B] text-[#1D120C]")">
+                                        @(claim.IsDisputed ? "Disputed Audit" : claim.Status)
+                                    </span>
+                                    <h3 class="font-display text-lg font-bold text-[#7A0000] mt-1">@(item?.Title ?? "Unknown Item")</h3>
+                                    @if (!string.IsNullOrWhiteSpace(claim.DisputeReason))
+                                    {
+                                        <p class="text-xs font-bold text-[#7A0000]">⚠️ @claim.DisputeReason</p>
+                                    }
+                                </div>
+
+                                <div class="flex flex-wrap gap-2">
+                                    <form asp-action="ResolveClaim" method="post" class="inline">
+                                        <input type="hidden" name="claimId" value="@claim.Id" />
+                                        <input type="hidden" name="decision" value="Approve" />
+                                        <button type="submit" class="px-4 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-[#FAF5E8] text-xs font-bold cursor-pointer">
+                                            ✓ Approve Match
+                                        </button>
+                                    </form>
+                                    <form asp-action="ResolveClaim" method="post" class="inline">
+                                        <input type="hidden" name="claimId" value="@claim.Id" />
+                                        <input type="hidden" name="decision" value="Reject" />
+                                        <button type="submit" class="px-4 py-2 rounded-full border-[1.5px] border-[#7A0000] bg-white text-[#7A0000] text-xs font-bold cursor-pointer">
+                                            ✕ Reject Claim
+                                        </button>
+                                    </form>
+                                </div>
+                            </div>
+
+                            <!-- Side-by-Side Profile vs Submitted PUP ID -->
+                            <div class="grid md:grid-cols-2 gap-4 text-xs">
+                                <div class="bg-white rounded-xl border border-[#DEC29B] p-4 space-y-1">
+                                    <span class="font-stats text-[10px] font-bold uppercase tracking-wider text-[#7A0000]">Registered PUP Profile</span>
+                                    <p><strong>Full Name:</strong> @(claimant?.FullName ?? "Unknown")</p>
+                                    <p><strong>Student No.:</strong> <span class="font-stats">@(claimant?.StudentNumber ?? "N/A")</span></p>
+                                    <p><strong>Email:</strong> @(claimant?.Email ?? "N/A")</p>
+                                </div>
+                                <div class="bg-white rounded-xl border-[1.5px] border-[#7A0000]/50 p-4 space-y-1">
+                                    <span class="font-stats text-[10px] font-bold uppercase tracking-wider text-[#7A0000]">Submitted ID Verification</span>
+                                    <p><strong>ID Name:</strong> @(string.IsNullOrWhiteSpace(claim.SubmittedPupIdName) ? "Not submitted" : claim.SubmittedPupIdName)</p>
+                                    <p><strong>ID Number:</strong> <span class="font-stats">@(string.IsNullOrWhiteSpace(claim.SubmittedPupIdNumber) ? "Not submitted" : claim.SubmittedPupIdNumber)</span></p>
+                                    <p><strong>Claim Note:</strong> @claim.Explanation</p>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+
+        <!-- Section 2: Registered PUP Users & Moderation Actions (Warn / Suspend) -->
+        <section class="hanapp-paper-card rounded-2xl overflow-hidden">
+            <div class="p-4 sm:p-5 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex items-center gap-2.5">
+                <span class="hanapp-pushpin-sm" aria-hidden="true"></span>
+                <h2 class="font-display text-lg font-bold tracking-tight">Registered Iskolar Accounts &amp; Sanctions</h2>
+            </div>
+
+            <div class="overflow-x-auto bg-white/80">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-[#DEC29B]/55 text-[#7A0000] uppercase font-stats font-bold">
+                        <tr>
+                            <th class="px-4 py-3">User</th>
+                            <th class="px-4 py-3">Student Number &amp; Email</th>
+                            <th class="px-4 py-3">Status &amp; Warnings</th>
+                            <th class="px-4 py-3 text-right">Moderator Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-dashed divide-[#DEC29B]">
+                        @foreach (var u in Model.Users)
+                        {
+                            <tr class="hover:bg-[#FAF5E8]/80">
+                                <td class="px-4 py-3">
+                                    <div class="font-display font-bold text-sm text-[#7A0000]">@u.FullName</div>
+                                    <div class="font-stats text-[11px] text-[#4D2612]">Role: @u.Role.ToUpper()</div>
+                                </td>
+                                <td class="px-4 py-3 text-[#4D2612]">
+                                    <div class="font-stats font-bold">@u.StudentNumber</div>
+                                    <div class="text-[11px]">@u.Email</div>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <span class="font-stats px-2.5 py-0.5 rounded-full font-bold @(u.Suspended ? "bg-[#7A0000] text-[#E5B84B]" : "bg-[#DEC29B]/65 text-[#4D2612]")">
+                                        @(u.Suspended ? "Suspended" : "Active")
+                                    </span>
+                                    <span class="font-stats ml-1 text-[11px] font-bold text-[#4D2612]">Warnings: @u.Warnings.Count</span>
+                                    @if (u.Warnings.Any())
+                                    {
+                                        <p class="text-[10px] text-[#7A0000] mt-1">Latest: @u.Warnings.Last()</p>
+                                    }
+                                </td>
+                                <td class="px-4 py-3 text-right">
+                                    @if (u.Id != user.Id)
+                                    {
+                                        <div class="inline-flex flex-wrap justify-end gap-2">
+                                            <form asp-action="WarnUser" method="post" class="inline-flex gap-1.5">
+                                                <input type="hidden" name="userId" value="@u.Id" />
+                                                <input type="text" name="warningMessage" placeholder="Warning reason..." class="hanapp-pill-input px-3 py-1 text-[11px] w-36" />
+                                                <button type="submit" class="px-3 py-1 rounded-full bg-[#E5B84B] text-[#1D120C] border border-[#7A0000] font-bold cursor-pointer">
+                                                    Warn
+                                                </button>
+                                            </form>
+                                            <form asp-action="ToggleSuspendUser" method="post" class="inline">
+                                                <input type="hidden" name="userId" value="@u.Id" />
+                                                <button type="submit" class="px-3 py-1 rounded-full font-bold cursor-pointer @(u.Suspended ? "bg-[#E5B84B] text-[#1D120C]" : "bg-[#7A0000] text-white")">
+                                                    @(u.Suspended ? "Unsuspend" : "Suspend")
+                                                </button>
+                                            </form>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <span class="font-stats text-[11px] italic text-[#4D2612]/60">Current Moderator</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+</div>

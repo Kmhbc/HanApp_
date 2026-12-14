@@ -1,0 +1,79 @@
+@model IskoFind.Models.DashboardViewModel
+@{
+    ViewData["Title"] = "Saved & Favorites";
+    var user = Model.CurrentUser!;
+    ViewData["NavUser"] = user;
+    ViewData["ActiveNav"] = "favorites";
+    ViewData["CardUser"] = user;
+    ViewData["ReturnUrl"] = Url.Action("Favorites", "Home");
+    ViewData["DetailItems"] = Model.Items;
+    ViewData["DetailUserId"] = user.Id;
+}
+
+<div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-10">
+    <partial name="_AppNavbar" />
+
+    <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        <!-- Corkboard Header with Scalloped Postage-Stamp Card -->
+        <section class="hanapp-cork-board rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="relative px-6 py-4 sm:px-7 sm:py-5 max-w-lg">
+                <img src="~/images/dashboard-stamp.svg"
+                     onerror="this.onerror=null;this.src='/images/stamp-card.png';"
+                     alt=""
+                     class="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
+                     aria-hidden="true" />
+                <div class="relative z-10">
+                    <span class="font-stats inline-block px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">
+                        Bookmarked Posts (@Model.Items.Count)
+                    </span>
+                    <h1 class="font-display text-2xl sm:text-[1.85rem] font-bold tracking-tight text-[#7A0000] mt-1 leading-tight">
+                        Saved &amp; Favorites
+                    </h1>
+                    <p class="text-xs font-medium text-[#4D2612] mt-1">
+                        Keep track of important Lost &amp; Found posts pinned to your personal board.
+                    </p>
+                </div>
+            </div>
+
+            <a asp-controller="Home" asp-action="Index"
+               class="px-5 py-2.5 rounded-full bg-[#FAF5E8] hover:bg-white text-[#7A0000] border-2 border-[#7A0000] text-xs font-bold shadow-md self-start sm:self-center transition-colors">
+                ← Back to Bulletin Feed
+            </a>
+        </section>
+
+        @if (Model.Items.Count == 0)
+        {
+            <!-- Pinned Sticky-Note Empty State -->
+            <div class="hanapp-cork-board rounded-2xl p-8 sm:p-12 flex justify-center">
+                <div class="relative max-w-xs w-full aspect-[670/705] flex flex-col items-center justify-center text-center px-8 pt-10 pb-8">
+                    <img src="~/images/sticky-note.svg"
+                         onerror="this.onerror=null;this.src='/images/sticky-note.jpg';"
+                         alt=""
+                         class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none drop-shadow-md"
+                         aria-hidden="true" />
+                    <div class="relative z-10 space-y-2.5">
+                        <p class="font-display text-lg font-bold text-[#7A0000]">No saved posts yet</p>
+                        <p class="text-xs font-medium text-[#4D2612] leading-relaxed">
+                            Tap the bookmark icon on any Lost or Found card to pin it to your Favorites board.
+                        </p>
+                        <a asp-controller="Home" asp-action="Index"
+                           class="inline-block px-5 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold shadow">
+                            Explore Campus Feed
+                        </a>
+                    </div>
+                </div>
+            </div>
+        }
+        else
+        {
+            <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                @foreach (var item in Model.Items)
+                {
+                    <partial name="_ItemCard" model="item" />
+                }
+            </div>
+        }
+    </main>
+</div>
+
+<partial name="_ItemDetailModal" />

@@ -1,0 +1,215 @@
+@model IskoFind.Models.CreatePostViewModel
+@using IskoFind.Services
+@{
+    ViewData["Title"] = "Create Lost or Found Report";
+    var user = Model.CurrentUser!;
+    ViewData["NavUser"] = user;
+    ViewData["ActiveNav"] = "create";
+    var isFound = IskoFindStore.NormalizeType(Model.Item.Type) == "found";
+}
+
+<div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-10">
+    <partial name="_AppNavbar" />
+
+    <main class="max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        <!-- Corkboard Top Banner with Scalloped Stamp Intro -->
+        <section class="hanapp-cork-board rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="relative px-6 py-4 sm:px-7 sm:py-5 max-w-lg">
+                <img src="~/images/dashboard-stamp.svg"
+                     onerror="this.onerror=null;this.src='/images/stamp-card.png';"
+                     alt=""
+                     class="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
+                     aria-hidden="true" />
+                <div class="relative z-10">
+                    <span class="font-stats inline-block px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">
+                        Campus Bulletin Slip
+                    </span>
+                    <h1 class="font-display text-2xl sm:text-[1.75rem] font-bold tracking-tight text-[#7A0000] mt-1 leading-tight">
+                        Pin a Lost or Found Report
+                    </h1>
+                    <p class="text-xs font-medium text-[#4D2612] mt-1 leading-snug">
+                        Provide clear identifying details so Iskolars can verify ownership safely on campus.
+                    </p>
+                </div>
+            </div>
+
+            <a asp-controller="Home" asp-action="Index"
+               class="self-start sm:self-center px-5 py-2.5 rounded-full bg-[#FAF5E8] hover:bg-white text-[#7A0000] border-2 border-[#7A0000] text-xs font-bold shadow-md transition-colors">
+                ← Back to Bulletin Feed
+            </a>
+        </section>
+
+        <!-- Cream Paper Bulletin Form Card -->
+        <div class="relative hanapp-paper-card rounded-2xl overflow-hidden">
+            <!-- Bold Maroon Header -->
+            <div class="px-6 py-4 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                    <span class="hanapp-pushpin-sm" aria-hidden="true"></span>
+                    <div>
+                        <h2 class="font-display text-lg sm:text-xl font-bold tracking-tight">Item Report Details</h2>
+                        <p class="font-stats text-[11px] text-[#FAF5E8]/85 tracking-wide">All required (*) fields protect campus handovers</p>
+                    </div>
+                </div>
+                <img src="~/images/sparkle-icon.svg" alt="" class="w-4 h-5 shrink-0 object-contain" aria-hidden="true" />
+            </div>
+
+            <form asp-controller="Home" asp-action="Create" method="post" enctype="multipart/form-data" class="p-6 sm:p-8 space-y-6" id="create-report-form">
+                <div asp-validation-summary="All" class="text-xs font-bold text-[#7A0000] bg-[#E5B84B]/25 border-2 border-dashed border-[#7A0000] rounded-xl p-3 empty:hidden"></div>
+
+                <!-- 1. Post Type Selector -->
+                <div>
+                    <label class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-2">1. Report Type *</label>
+                    <input type="hidden" id="post-type-input" name="Item.Type" value="@(isFound ? "found" : "lost")" />
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                        <button type="button" id="btn-type-lost" onclick="setPostType('lost')"
+                                class="min-h-[44px] py-2.5 px-4 rounded-full border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer @(!isFound ? "bg-[#E5B84B] border-[#7A0000] text-[#1D120C] shadow" : "bg-white border-[#DEC29B] text-[#4D2612] hover:border-[#7A0000]")">
+                            🔍 Report Lost Item
+                        </button>
+                        <button type="button" id="btn-type-found" onclick="setPostType('found')"
+                                class="min-h-[44px] py-2.5 px-4 rounded-full border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer @(isFound ? "bg-[#7A0000] border-[#7A0000] text-white shadow" : "bg-white border-[#DEC29B] text-[#4D2612] hover:border-[#7A0000]")">
+                            🤝 Report Found Item
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 2. Pinned Polaroid Photo Uploader -->
+                <div>
+                    <label class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-2">2. Item Photo (Optional / Recommended)</label>
+                    <div class="hanapp-cork-board rounded-2xl p-4 sm:p-5">
+                        <div id="drop-zone"
+                             class="hanapp-polaroid relative max-w-md mx-auto rounded-sm text-center cursor-pointer transition-transform hover:scale-[1.01]"
+                             onclick="document.getElementById('photo-file-input').click()">
+                            <span class="hanapp-pushpin absolute -top-2.5 left-1/2 -translate-x-1/2 z-10" aria-hidden="true"></span>
+                            <input id="photo-file-input" type="file" name="photoFile" accept="image/*" class="hidden" onchange="previewPhoto(this)" />
+                            <div id="upload-placeholder" class="border-2 border-dashed border-[#7A0000]/45 rounded-sm bg-[#FAF5E8] py-8 px-4 space-y-1.5">
+                                <p class="font-display text-base font-bold text-[#7A0000]">Pin a photo here</p>
+                                <p class="text-xs font-medium text-[#4D2612]">Drag &amp; drop an image, or click to browse</p>
+                                <p class="font-stats text-[10px] font-semibold text-[#7A0000]/80 uppercase tracking-wider">PNG • JPG • WEBP</p>
+                            </div>
+                            <div id="upload-preview-wrap" class="hidden space-y-2 pt-2">
+                                <img id="upload-preview-img" src="" alt="Preview" class="max-h-56 mx-auto rounded-sm border border-[#DEC29B] object-contain bg-[#FAF5E8]/40 p-1" />
+                                <span class="font-stats inline-block text-[11px] font-bold text-[#7A0000] underline">Click Polaroid to replace photo</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <label class="mt-3 inline-flex items-center gap-2 text-xs font-semibold text-[#4D2612] cursor-pointer">
+                        <input type="checkbox" name="Item.BlurSensitive" value="true" checked="@Model.Item.BlurSensitive" class="rounded border-[#7A0000] accent-[#7A0000]" />
+                        <span>Blur sensitive ID numbers / personal details on feed thumbnail</span>
+                    </label>
+                </div>
+
+                <div class="border-t-2 border-dashed border-[#DEC29B]"></div>
+
+                <!-- 3. Mandatory Description Form (Rounded-Pill Controls) -->
+                <div class="grid sm:grid-cols-2 gap-4">
+                    <div class="sm:col-span-2">
+                        <label for="Item_Title" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Item Name *</label>
+                        <input id="Item_Title" name="Item.Title" value="@Model.Item.Title" required
+                               placeholder="e.g., Maroon Aquaflask 32oz or PUP Student ID"
+                               class="hanapp-pill-input w-full px-4 py-2.5 text-sm font-medium" />
+                    </div>
+
+                    <div>
+                        <label for="Item_Category" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Category *</label>
+                        <select id="Item_Category" name="Item.Category" required
+                                class="hanapp-pill-input w-full px-4 py-2.5 text-sm font-medium">
+                            <option value="">-- Select Category --</option>
+                            @foreach (var cat in IskoFindStore.Categories)
+                            {
+                                <option value="@cat" selected="@(Model.Item.Category == cat)">@cat</option>
+                            }
+                        </select>
+                    </div>
+
+                    <div>
+                        <label for="Item_Location" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Location Last Seen / Found *</label>
+                        <select id="Item_Location" name="Item.Location" required
+                                class="hanapp-pill-input w-full px-4 py-2.5 text-sm font-medium">
+                            <option value="">-- Select PUP Building / Area --</option>
+                            @foreach (var loc in IskoFindStore.PupLocations)
+                            {
+                                <option value="@loc" selected="@(Model.Item.Location == loc)">@loc</option>
+                            }
+                        </select>
+                    </div>
+
+                    <div class="min-w-0">
+                        <label for="Item_Date" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Date *</label>
+                        <input id="Item_Date" type="date" name="Item.Date" value="@Model.Item.Date" required
+                               class="hanapp-pill-input font-stats w-full min-w-0 px-4 py-2.5 text-sm font-medium" />
+                    </div>
+
+                    <div class="min-w-0">
+                        <label for="Item_Time" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Time *</label>
+                        <input id="Item_Time" type="time" name="Item.Time" value="@Model.Item.Time" required
+                               class="hanapp-pill-input font-stats w-full min-w-0 px-4 py-2.5 text-sm font-medium" />
+                    </div>
+
+                    <div class="sm:col-span-2">
+                        <label for="Item_SpecificSpot" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Exact Room / Floor / Landmark (Optional)</label>
+                        <input id="Item_SpecificSpot" name="Item.SpecificSpot" value="@Model.Item.SpecificSpot"
+                               placeholder="e.g., 3rd Floor Table 4 or Lagoon Stall #7"
+                               class="hanapp-pill-input w-full px-4 py-2.5 text-sm font-medium" />
+                    </div>
+
+                    <div class="sm:col-span-2">
+                        <label for="Item_IdentifyingFeatures" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Identifying Features *</label>
+                        <textarea id="Item_IdentifyingFeatures" name="Item.IdentifyingFeatures" rows="3" required
+                                  placeholder="Color, brand, stickers, scratches, contents, or distinguishing marks..."
+                                  class="w-full px-4 py-3 bg-white border-[1.5px] border-[#7A0000] rounded-2xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#E5B84B]">@Model.Item.IdentifyingFeatures</textarea>
+                    </div>
+                </div>
+
+                <div class="border-t-2 border-dashed border-[#DEC29B] pt-4 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3">
+                    <a asp-controller="Home" asp-action="Index" class="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center px-5 py-2.5 rounded-full border-[1.5px] border-[#7A0000] text-[#7A0000] hover:bg-[#DEC29B]/40 text-xs font-bold transition-colors">
+                        Cancel
+                    </a>
+                    <button type="submit" class="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center px-7 py-2.5 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-sm font-bold shadow cursor-pointer transition-colors">
+                        Publish Report
+                    </button>
+                </div>
+            </form>
+        </div>
+    </main>
+</div>
+
+<script>
+    function setPostType(type) {
+        document.getElementById('post-type-input').value = type;
+        const lostBtn = document.getElementById('btn-type-lost');
+        const foundBtn = document.getElementById('btn-type-found');
+        if (type === 'lost') {
+            lostBtn.className = 'py-3 px-4 rounded-full border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer bg-[#E5B84B] border-[#7A0000] text-[#1D120C] shadow';
+            foundBtn.className = 'py-3 px-4 rounded-full border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer bg-white border-[#DEC29B] text-[#4D2612] hover:border-[#7A0000]';
+        } else {
+            foundBtn.className = 'py-3 px-4 rounded-full border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer bg-[#7A0000] border-[#7A0000] text-white shadow';
+            lostBtn.className = 'py-3 px-4 rounded-full border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer bg-white border-[#DEC29B] text-[#4D2612] hover:border-[#7A0000]';
+        }
+    }
+
+    function previewPhoto(input) {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = e => {
+            document.getElementById('upload-preview-img').src = e.target.result;
+            document.getElementById('upload-placeholder').classList.add('hidden');
+            document.getElementById('upload-preview-wrap').classList.remove('hidden');
+        };
+        reader.readAsDataURL(file);
+    }
+
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('photo-file-input');
+    dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('ring-4', 'ring-[#E5B84B]'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('ring-4', 'ring-[#E5B84B]'));
+    dropZone.addEventListener('drop', e => {
+        e.preventDefault();
+        dropZone.classList.remove('ring-4', 'ring-[#E5B84B]');
+        if (e.dataTransfer.files.length) {
+            fileInput.files = e.dataTransfer.files;
+            previewPhoto(fileInput);
+        }
+    });
+</script>

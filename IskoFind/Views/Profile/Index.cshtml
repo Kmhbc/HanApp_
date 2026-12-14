@@ -1,0 +1,211 @@
+@model IskoFind.Models.ProfileViewModel
+@using IskoFind.Services
+@{
+    ViewData["Title"] = "My Iskolar Profile";
+    var user = Model.CurrentUser;
+    ViewData["NavUser"] = user;
+    ViewData["ActiveNav"] = "profile";
+    ViewData["CardUser"] = user;
+    ViewData["ReturnUrl"] = Url.Action("Index", "Profile");
+    ViewData["DetailItems"] = Model.ActivePosts.Concat(Model.ResolvedHandovers).DistinctBy(i => i.Id).ToList();
+    ViewData["DetailUserId"] = user.Id;
+}
+
+<div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-10">
+    <partial name="_AppNavbar" />
+
+    <main class="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+        <!-- Top Identity & Stamp Stats Row on Corkboard Frame -->
+        <section class="hanapp-cork-board rounded-2xl p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+
+            <!-- Ticket-Stub Identity Card -->
+            <div class="lg:col-span-7 hanapp-paper-card rounded-2xl overflow-hidden flex flex-col justify-between relative">
+                <div class="px-6 py-3.5 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <span class="hanapp-pushpin-sm" aria-hidden="true"></span>
+                        <span class="font-stats text-xs font-bold uppercase tracking-wider text-[#E5B84B]">Official PUP Iskolar Pass</span>
+                    </div>
+                    <span class="font-stats text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#E5B84B] text-[#1D120C]">
+                        ✓ Verified Iskolar
+                    </span>
+                </div>
+
+                <div class="p-6 flex-1 flex flex-col justify-between">
+                    <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+                        <!-- Pinned Polaroid Avatar -->
+                        <div class="hanapp-polaroid relative w-24 h-28 shrink-0 self-start rounded-sm">
+                            <span class="hanapp-pushpin-sm absolute -top-1.5 left-1/2 -translate-x-1/2 z-10" aria-hidden="true"></span>
+                            <img src="@user.Avatar" alt="@user.FullName"
+                                 class="w-full h-full object-cover bg-[#FAF5E8] rounded-sm" />
+                        </div>
+
+                        <div class="space-y-1 flex-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h1 class="font-display text-2xl font-bold tracking-tight text-[#7A0000]">@user.FullName</h1>
+                                @if (user.Role == "admin")
+                                {
+                                    <span class="font-stats px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">
+                                        Moderator
+                                    </span>
+                                }
+                            </div>
+                            <p class="font-stats text-xs font-bold text-[#4D2612]">
+                                PUP Student ID: <span class="text-[#7A0000]">@user.StudentNumber</span>
+                            </p>
+                            <p class="text-xs font-semibold text-[#4D2612]">@user.Email</p>
+                            <p class="text-[11px] text-[#4D2612]/80">@user.College • @user.ProgramYear</p>
+                        </div>
+                    </div>
+
+                    <div class="my-4 border-t-2 border-dashed border-[#DEC29B]"></div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <span class="font-stats text-[11px] font-semibold text-[#4D2612]">
+                            Campus: <strong class="text-[#7A0000]">@user.Campus</strong>
+                        </span>
+
+                        <!-- Prototype Role Switcher to test Admin Moderation views -->
+                        <form asp-controller="Profile" asp-action="ToggleModeratorRole" method="post">
+                            <button type="submit"
+                                    class="px-4 py-1.5 rounded-full border-[1.5px] border-[#7A0000] text-xs font-bold transition-colors cursor-pointer @(user.Role == "admin" ? "bg-[#7A0000] text-white" : "bg-white text-[#7A0000] hover:bg-[#E5B84B]/35")">
+                                @(user.Role == "admin" ? "Switch to Student View" : "Enable Moderator View")
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Scalloped Postage-Stamp Impact Stats Card -->
+            <div class="lg:col-span-5 relative px-7 py-6 sm:px-8 sm:py-7 flex flex-col justify-center">
+                <img src="~/images/dashboard-stamp.svg"
+                     onerror="this.onerror=null;this.src='/images/stamp-card.png';"
+                     alt=""
+                     class="absolute inset-0 w-full h-full object-fill pointer-events-none select-none drop-shadow-md"
+                     aria-hidden="true" />
+
+                <div class="relative z-10">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="font-display text-xl font-bold tracking-tight text-[#7A0000]">Iskolar Recovery Impact</h2>
+                            <p class="font-stats text-[10px] font-bold uppercase tracking-[0.09em] text-[#4D2612]">LIVE ACTIVITY COUNTERS</p>
+                        </div>
+                        <img src="~/images/sparkle-icon.svg" alt="" class="w-5 h-6 object-contain" />
+                    </div>
+
+                    <div class="my-3 border-t-2 border-dashed border-[#4D2612]/60"></div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="bg-[#e8ca7a]/85 rounded-xl p-4 text-center border border-[#c9a85a]/70">
+                            <div class="font-stats tabular-nums text-3xl sm:text-4xl font-bold text-[#7A0000] leading-none">@Model.TotalClaimedItems</div>
+                            <div class="text-xs font-bold text-[#4D2612] mt-1.5">Total Claimed Items</div>
+                        </div>
+                        <div class="bg-[#e8ca7a]/85 rounded-xl p-4 text-center border border-[#c9a85a]/70">
+                            <div class="font-stats tabular-nums text-3xl sm:text-4xl font-bold text-[#7A0000] leading-none">@Model.TotalFoundItems</div>
+                            <div class="text-xs font-bold text-[#4D2612] mt-1.5">Total Found Items</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- User Activity Tabs (Matching Homepage Golden-Cream Pill Tab Bar) -->
+        <div class="space-y-5">
+            <div class="bg-[#FBE59B] border-[2.5px] border-[#7A0000] rounded-2xl p-2 sm:px-3 sm:py-2 grid grid-cols-1 sm:inline-flex flex-wrap items-center gap-1.5 shadow-sm w-full sm:w-auto">
+                <a asp-action="Index" asp-route-tab="posts"
+                   class="min-h-[40px] flex items-center justify-center px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold tracking-tight transition-colors @(Model.ActiveSubTab == "posts" ? "bg-[#7A0000] text-white shadow-sm" : "text-[#7A0000] hover:bg-[#7A0000]/10")">
+                    Active Posts <span class="font-stats ml-1">(@Model.ActivePosts.Count)</span>
+                </a>
+                <a asp-action="Index" asp-route-tab="claims"
+                   class="min-h-[40px] flex items-center justify-center px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold tracking-tight transition-colors @(Model.ActiveSubTab == "claims" ? "bg-[#7A0000] text-white shadow-sm" : "text-[#7A0000] hover:bg-[#7A0000]/10")">
+                    Claim History <span class="font-stats ml-1">(@Model.ClaimHistory.Count)</span>
+                </a>
+                <a asp-action="Index" asp-route-tab="resolved"
+                   class="min-h-[40px] flex items-center justify-center px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold tracking-tight transition-colors @(Model.ActiveSubTab == "resolved" ? "bg-[#7A0000] text-white shadow-sm" : "text-[#7A0000] hover:bg-[#7A0000]/10")">
+                    Resolved Handovers <span class="font-stats ml-1">(@Model.ResolvedHandovers.Count)</span>
+                </a>
+            </div>
+
+            @if (Model.ActiveSubTab == "posts")
+            {
+                @if (Model.ActivePosts.Count == 0)
+                {
+                    <div class="hanapp-paper-card border-dashed rounded-2xl p-10 text-center space-y-2.5">
+                        <p class="font-display text-lg font-bold text-[#7A0000]">No active posts yet</p>
+                        <a asp-controller="Home" asp-action="Create" class="inline-block px-5 py-2 rounded-full bg-[#E5B84B] text-[#1D120C] border-[1.5px] border-[#7A0000] text-xs font-bold">
+                            + Create New Post
+                        </a>
+                    </div>
+                }
+                else
+                {
+                    <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                        @foreach (var item in Model.ActivePosts)
+                        {
+                            <partial name="_ItemCard" model="item" />
+                        }
+                    </div>
+                }
+            }
+            else if (Model.ActiveSubTab == "claims")
+            {
+                @if (Model.ClaimHistory.Count == 0)
+                {
+                    <div class="hanapp-paper-card border-dashed rounded-2xl p-10 text-center">
+                        <p class="font-display text-lg font-bold text-[#7A0000]">No claims or handover requests yet</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="hanapp-paper-card rounded-2xl overflow-hidden">
+                        <div class="px-5 py-3 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex items-center gap-2">
+                            <span class="hanapp-pushpin-sm" aria-hidden="true"></span>
+                            <h3 class="font-display text-base font-bold">Submitted Ownership Claims</h3>
+                        </div>
+                        <div class="divide-y divide-dashed divide-[#DEC29B]">
+                            @foreach (var claim in Model.ClaimHistory)
+                            {
+                                var item = IskoFindStore.Items.FirstOrDefault(i => i.Id == claim.ItemId);
+                                <div class="p-4 sm:p-5 bg-white/75 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div>
+                                        <span class="font-stats px-2.5 py-0.5 rounded-full bg-[#E5B84B] text-[#1D120C] text-[10px] font-bold uppercase tracking-wider">@claim.Status</span>
+                                        <h3 class="font-display font-bold text-base text-[#7A0000] mt-1.5">@(item?.Title ?? "Item Claim")</h3>
+                                        <p class="text-xs text-[#4D2612] leading-relaxed">@claim.Explanation</p>
+                                        <p class="font-stats text-[11px] text-[#4D2612]/75 mt-1">Submitted PUP ID: @claim.SubmittedPupIdNumber</p>
+                                    </div>
+                                    @if (!string.IsNullOrEmpty(claim.ConversationId))
+                                    {
+                                        <a asp-controller="Messages" asp-action="Index" asp-route-id="@claim.ConversationId"
+                                           class="px-5 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold self-start sm:self-auto transition-colors">
+                                            Open Chat →
+                                        </a>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            }
+            else
+            {
+                @if (Model.ResolvedHandovers.Count == 0)
+                {
+                    <div class="hanapp-paper-card border-dashed rounded-2xl p-10 text-center">
+                        <p class="font-display text-lg font-bold text-[#7A0000]">No resolved handovers yet</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                        @foreach (var item in Model.ResolvedHandovers)
+                        {
+                            <partial name="_ItemCard" model="item" />
+                        }
+                    </div>
+                }
+            }
+        </div>
+    </main>
+</div>
+
+<partial name="_ItemDetailModal" />

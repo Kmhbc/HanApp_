@@ -1,0 +1,62 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@ViewData["Title"] - Hanapp PUP</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..500&family=Fraunces:ital,opsz,SOFT,wght@0,9..144,50..100,500..800;1,9..144,50..100,600&family=Fredoka:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="~/css/hanapp-landing.css" asp-append-version="true" />
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script>
+            tailwind.config = {
+                theme: {
+                    extend: {
+                        fontFamily: {
+                            sans: ['"DM Sans"', 'sans-serif'],
+                            display: ['"Fraunces"', 'Georgia', 'serif'],
+                            stamp: ['"Fredoka"', '"Fraunces"', 'sans-serif'],
+                            stats: ['"Space Grotesk"', 'monospace']
+                        },
+                        colors: {
+                            pup: {
+                                maroon: '#800000',
+                                dark: '#5C0000',
+                                gold: '#FFC107',
+                                goldDark: '#E0A800',
+                                bg: '#FAF9F6',
+                                charcoal: '#252525'
+                            }
+                        }
+                    }
+                }
+            }
+    </script>
+</head>
+<body class="bg-pup-bg text-pup-charcoal font-sans antialiased overflow-x-hidden">
+    @if (TempData["ToastSuccess"] != null)
+    {
+        <div id="mvc-toast" class="fixed top-4 right-4 z-50 bg-emerald-800 text-white px-5 py-3 rounded-xl shadow-lg text-sm font-semibold">
+            @TempData["ToastSuccess"]
+        </div>
+    }
+    @if (TempData["ToastError"] != null)
+    {
+        <div id="mvc-toast" class="fixed top-4 right-4 z-50 bg-red-800 text-white px-5 py-3 rounded-xl shadow-lg text-sm font-semibold">
+            @TempData["ToastError"]
+        </div>
+    }
+
+    @RenderBody()
+
+    <script>
+            lucide.createIcons();
+            setTimeout(() => {
+                const t = document.getElementById('mvc-toast');
+                if (t) t.remove();
+            }, 3500);
+    </script>
+</body>
+</html>

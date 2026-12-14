@@ -1,0 +1,172 @@
+@using IskoFind.Models
+@using IskoFind.Services
+@using System.Text.Json
+@{
+    var detailItems = (ViewData["DetailItems"] as IEnumerable<LostFoundItem>) ?? IskoFindStore.Items;
+    var currentUserId = (ViewData["DetailUserId"] as string) ?? string.Empty;
+
+    var payload = detailItems.Select(item =>
+    {
+        var poster = IskoFindStore.Users.FirstOrDefault(u => u.Id == item.UserId);
+        var normType = IskoFindStore.NormalizeType(item.Type);
+        return new
+        {
+            id = item.Id,
+            type = normType,
+            title = item.Title,
+            category = item.Category,
+            description = item.Description,
+            identifyingFeatures = string.IsNullOrWhiteSpace(item.IdentifyingFeatures) ? item.Description : item.IdentifyingFeatures,
+            date = item.Date,
+            time = item.Time,
+            location = item.Location,
+            specificSpot = item.SpecificSpot,
+            custody = item.CurrentCustody,
+            status = item.Status,
+            image = item.Image,
+            blurSensitive = item.BlurSensitive && item.UserId != currentUserId,
+            isOwner = item.UserId == currentUserId,
+            posterName = poster?.FullName ?? "PUP Iskolar",
+            posterCollege = poster?.College ?? "Polytechnic University of the Philippines",
+            posterVerified = poster?.Verified ?? true
+        };
+    }).ToList();
+
+    var jsonPayload = JsonSerializer.Serialize(payload);
+}
+
+<div id="item-detail-modal" class="hidden fixed inset-0 bg-black/65 z-50 flex items-center justify-center p-4" onclick="if (event.target === this) closeItemDetailModal()">
+    <div class="bg-[#FAF5E8] border-2 border-[#7A0000] rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+        <!-- Bold Maroon Header -->
+        <div class="px-6 py-4 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+                <span class="hanapp-pushpin-sm" aria-hidden="true"></span>
+                <span id="detail-status-badge" class="font-stats px-2.5 py-0.5 rounded-full bg-[#E5B84B] text-[#1D120C] text-xs font-bold uppercase tracking-wider"></span>
+                <span id="detail-category-badge" class="font-stats px-2.5 py-0.5 rounded-full bg-white/15 text-[#FAF5E8] border border-white/25 text-xs font-semibold"></span>
+            </div>
+            <button type="button" onclick="closeItemDetailModal()" class="text-white hover:text-[#E5B84B] font-bold text-lg px-2 cursor-pointer">✕</button>
+        </div>
+
+        <!-- Body -->
+        <div class="overflow-y-auto p-5 sm:p-6 space-y-5">
+            <!-- Corkboard Mat + Pinned Polaroid Frame -->
+            <div class="hanapp-cork-board rounded-2xl p-4 sm:p-5 flex items-center justify-center">
+                <div class="hanapp-polaroid relative max-w-md w-full flex flex-col items-center justify-center min-h-[210px] max-h-[320px] rounded-sm">
+                    <span class="hanapp-pushpin absolute -top-2.5 left-1/2 -translate-x-1/2 z-10" aria-hidden="true"></span>
+                    <img id="detail-image" src="" alt="" class="max-h-[260px] w-auto object-contain rounded-sm bg-[#FAF5E8]/40" />
+                    <div id="detail-no-image" class="hidden text-center text-[#7A0000]/50 py-10">
+                        <p class="font-stats text-sm font-bold">No photo attached</p>
+                    </div>
+                </div>
+            </div>
+
+            <div>
+                <h2 id="detail-title" class="font-display text-2xl font-bold tracking-tight text-[#7A0000]"></h2>
+                <p id="detail-description" class="text-sm text-[#4D2612] mt-1.5 leading-relaxed"></p>
+            </div>
+
+            <div class="border-t-2 border-dashed border-[#DEC29B]"></div>
+
+            <!-- Mandatory Structured Bulletin Slips -->
+            <div class="grid sm:grid-cols-2 gap-3 text-xs">
+                <div class="bg-white rounded-xl border-[1.5px] border-[#DEC29B] p-3.5 shadow-sm">
+                    <span class="font-stats block text-[10px] font-bold uppercase tracking-[0.07em] text-[#7A0000]">Location Last Seen / Found</span>
+                    <span id="detail-location" class="block font-bold text-[#252525] mt-0.5"></span>
+                </div>
+                <div class="bg-white rounded-xl border-[1.5px] border-[#DEC29B] p-3.5 shadow-sm">
+                    <span class="font-stats block text-[10px] font-bold uppercase tracking-[0.07em] text-[#7A0000]">Date &amp; Time</span>
+                    <span id="detail-datetime" class="font-stats block font-bold text-[#252525] mt-0.5"></span>
+                </div>
+                <div class="sm:col-span-2 bg-white rounded-xl border-[1.5px] border-[#DEC29B] p-3.5 shadow-sm">
+                    <span class="font-stats block text-[10px] font-bold uppercase tracking-[0.07em] text-[#7A0000]">Identifying Features</span>
+                    <span id="detail-features" class="block font-medium text-[#4D2612] mt-0.5 leading-relaxed"></span>
+                </div>
+                <div class="sm:col-span-2 bg-[#DEC29B]/50 rounded-xl border-[1.5px] border-[#7A0000]/30 p-3.5 flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-2.5">
+                        <img src="~/images/sparkle-icon.svg" alt="" class="w-4 h-5 shrink-0 object-contain" aria-hidden="true" />
+                        <div>
+                            <span class="font-stats block text-[10px] font-bold uppercase tracking-[0.07em] text-[#7A0000]">Posted By (Verified PUP Account)</span>
+                            <span id="detail-poster" class="block font-bold text-[#252525] mt-0.5"></span>
+                        </div>
+                    </div>
+                    <span class="font-stats px-3 py-1 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold tracking-wide shrink-0">
+                        ✓ Verified Iskolar
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Footer Actions -->
+        <div class="px-6 py-4 bg-[#FFFBF0] border-t-2 border-dashed border-[#DEC29B] flex flex-wrap items-center justify-between gap-3">
+            <form asp-controller="Home" asp-action="FlagItem" method="post" class="flex items-center gap-2">
+                <input type="hidden" id="detail-flag-id" name="itemId" />
+                <input type="hidden" name="reason" value="Flagged by user for moderator review" />
+                <button type="submit" class="px-3.5 py-2 rounded-full border-[1.5px] border-[#7A0000]/50 text-[#7A0000] hover:bg-[#DEC29B]/40 text-xs font-bold cursor-pointer">
+                    🚩 Report Post
+                </button>
+            </form>
+
+            <div class="flex items-center gap-2">
+                <button type="button" onclick="closeItemDetailModal()" class="px-4 py-2 rounded-full border-[1.5px] border-[#7A0000] text-[#7A0000] hover:bg-[#DEC29B]/35 text-xs font-bold cursor-pointer">
+                    Close
+                </button>
+                <a id="detail-action-link" href="#" class="px-5 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold shadow">
+                    Claim
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    window.__hanappItems = @Html.Raw(jsonPayload);
+
+    function openItemDetailModal(itemId) {
+        const item = (window.__hanappItems || []).find(x => x.id === itemId);
+        if (!item) return;
+
+        document.getElementById('detail-status-badge').textContent = item.status;
+        document.getElementById('detail-category-badge').textContent = item.category;
+        document.getElementById('detail-title').textContent = item.title;
+        document.getElementById('detail-description').textContent = item.description;
+        document.getElementById('detail-location').textContent = item.specificSpot ? `${item.location} — ${item.specificSpot}` : item.location;
+        document.getElementById('detail-datetime').textContent = `${item.date} • ${item.time}`;
+        document.getElementById('detail-features').textContent = item.identifyingFeatures || 'No extra identifying marks listed.';
+        document.getElementById('detail-poster').textContent = `${item.posterName} (${item.posterCollege})`;
+        document.getElementById('detail-flag-id').value = item.id;
+
+        const imgEl = document.getElementById('detail-image');
+        const noImgEl = document.getElementById('detail-no-image');
+        if (item.image) {
+            imgEl.src = item.image;
+            imgEl.alt = item.title;
+            imgEl.classList.remove('hidden');
+            imgEl.classList.toggle('blur-sm', !!item.blurSensitive);
+            noImgEl.classList.add('hidden');
+        } else {
+            imgEl.classList.add('hidden');
+            noImgEl.classList.remove('hidden');
+        }
+
+        const actionLink = document.getElementById('detail-action-link');
+        if (item.isOwner || item.status === 'Reunited' || item.status === 'Successfully Returned') {
+            actionLink.classList.add('hidden');
+        } else {
+            actionLink.classList.remove('hidden');
+            actionLink.href = `/Messages/StartThread?itemId=${encodeURIComponent(item.id)}`;
+            if (item.type === 'found') {
+                actionLink.textContent = 'Claim This Item';
+                actionLink.className = 'px-5 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold shadow';
+            } else {
+                actionLink.textContent = 'I Found This Item';
+                actionLink.className = 'px-5 py-2 rounded-full bg-[#E5B84B] hover:bg-[#f5c718] text-[#1D120C] border-[1.5px] border-[#7A0000] text-xs font-bold shadow';
+            }
+        }
+
+        document.getElementById('item-detail-modal').classList.remove('hidden');
+    }
+
+    function closeItemDetailModal() {
+        document.getElementById('item-detail-modal').classList.add('hidden');
+    }
+</script>

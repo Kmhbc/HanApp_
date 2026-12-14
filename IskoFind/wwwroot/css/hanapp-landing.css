@@ -1,0 +1,183 @@
+/* Hanapp (PUP Lost and Found) Typography & Landing Page Styles */
+
+html, body {
+    max-width: 100%;
+    overflow-x: hidden;
+}
+
+body {
+    font-family: 'DM Sans', sans-serif;
+    letter-spacing: -0.005em;
+    line-height: 1.5;
+}
+
+.hanapp-font-display {
+    font-family: 'Fraunces', Georgia, serif;
+    font-variation-settings: "SOFT" 80;
+    letter-spacing: -0.02em;
+}
+
+.hanapp-font-stamp {
+    font-family: 'Fredoka', 'Fraunces', sans-serif;
+    letter-spacing: -0.015em;
+}
+
+.hanapp-font-stats {
+    font-family: 'Space Grotesk', monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Mobile/tablet corkboard & wood frame fallback when hero columns stack vertically */
+@media (max-width: 1023px) {
+    .hanapp-hero-mobile-frame {
+        background-color: #c28a56;
+        background-image: radial-gradient(ellipse at 30% 25%, rgba(255, 224, 178, 0.25) 0%, transparent 60%);
+        border: 12px solid #dfbe96;
+        box-shadow: inset 0 3px 10px rgba(55, 25, 5, 0.35);
+    }
+}
+
+/* Hero Typography (Fraunces warm editorial display + DM Sans readable copy) */
+.hanapp-hero-title-white {
+    font-family: 'Fraunces', Georgia, serif;
+    font-variation-settings: "SOFT" 90;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: #ffffff;
+    text-shadow: 0 3px 6px rgba(30, 8, 0, 0.52);
+}
+
+.hanapp-hero-title-yellow {
+    font-family: 'Fraunces', Georgia, serif;
+    font-variation-settings: "SOFT" 90;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: #f5c718;
+    -webkit-text-stroke: 2.5px #860306;
+    paint-order: stroke fill;
+    text-shadow: 0 3px 6px rgba(30, 8, 0, 0.45);
+}
+
+@media (min-width: 640px) {
+    .hanapp-hero-title-yellow {
+        -webkit-text-stroke: 3.5px #860306;
+        text-shadow: 0 4px 7px rgba(30, 8, 0, 0.45);
+    }
+}
+
+.hanapp-hero-subtext {
+    font-family: 'DM Sans', sans-serif;
+    color: #ffffff;
+    line-height: 1.6;
+    text-shadow: 0 1.5px 4px rgba(25, 8, 0, 0.72);
+}
+
+.hanapp-stamp-subtitle {
+    font-family: 'Space Grotesk', monospace;
+    font-weight: 700;
+    color: #ffffff;
+    -webkit-text-stroke: 2px #4A1800;
+    paint-order: stroke fill;
+    letter-spacing: 0.1em;
+}
+
+/* Login Card Subtle Pulse Highlight */
+@keyframes hanappCardPulse {
+    0%, 100% {
+        transform: scale(1);
+    }
+    50% {
+        transform: scale(1.015);
+    }
+}
+
+.hanapp-card-highlight {
+    animation: hanappCardPulse 0.65s ease-in-out 2;
+}
+
+/* Logged-in Dashboard "Mabuhay, [name]!" Stamp Greeting */
+.hanapp-mabuhay-title {
+    font-family: 'Fredoka', 'Fraunces', sans-serif;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.06;
+    color: #f5c718;
+    -webkit-text-stroke: 3px #860306;
+    paint-order: stroke fill;
+    text-shadow: 0 3px 0 #860306;
+}
+
+/* Tactile Campus Bulletin-Board Motifs (Shared Across All Portal Pages) */
+.hanapp-cork-board {
+    background-color: #c78f58;
+    background-image:
+        radial-gradient(rgba(92, 46, 12, 0.16) 1px, transparent 1px),
+        radial-gradient(rgba(255, 232, 194, 0.22) 1px, transparent 1px),
+        radial-gradient(ellipse at 25% 20%, rgba(255, 226, 180, 0.24) 0%, transparent 60%);
+    background-size: 14px 14px, 19px 19px, 100% 100%;
+    background-position: 0 0, 7px 9px, 0 0;
+    border: 5px solid #dfbe96;
+    box-shadow: inset 0 2px 10px rgba(45, 16, 2, 0.28), 0 8px 20px rgba(45, 16, 2, 0.12);
+}
+
+@media (min-width: 640px) {
+    .hanapp-cork-board {
+        border-width: 8px;
+    }
+}
+
+.hanapp-paper-card {
+    background-color: #FAF5E8;
+    border: 2px solid #7A0000;
+    box-shadow: 0 6px 18px rgba(45, 16, 2, 0.10);
+}
+
+.hanapp-polaroid {
+    background-color: #ffffff;
+    border: 1.5px solid #DEC29B;
+    padding: 0.5rem 0.5rem 1.15rem;
+    box-shadow: 0 6px 14px rgba(45, 16, 2, 0.16);
+}
+
+.hanapp-pushpin {
+    width: 18px;
+    height: 18px;
+    border-radius: 9999px;
+    background: radial-gradient(circle at 32% 28%, #ff7b7b 0%, #dc2626 48%, #7A0000 100%);
+    border: 1.5px solid #5C0000;
+    box-shadow: 0 3px 5px rgba(45, 16, 2, 0.45), inset 0 1px 2px rgba(255, 255, 255, 0.65);
+    display: inline-block;
+    flex-shrink: 0;
+}
+
+.hanapp-pushpin-sm {
+    width: 13px;
+    height: 13px;
+    border-radius: 9999px;
+    background: radial-gradient(circle at 32% 28%, #ff7b7b 0%, #dc2626 48%, #7A0000 100%);
+    border: 1px solid #5C0000;
+    box-shadow: 0 2px 4px rgba(45, 16, 2, 0.4), inset 0 1px 1.5px rgba(255, 255, 255, 0.6);
+    display: inline-block;
+    flex-shrink: 0;
+}
+
+.hanapp-pill-input {
+    border: 1.5px solid #7A0000;
+    border-radius: 9999px;
+    background-color: #ffffff;
+    color: #252525;
+    transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.hanapp-pill-input:focus {
+    outline: none;
+    border-color: #7A0000;
+    box-shadow: 0 0 0 3px rgba(229, 184, 75, 0.45);
+}
+
+/* Hide ASP.NET Core MVC validation summary container when there are no errors */
+.validation-summary-valid {
+    display: none;
+}
+
+
