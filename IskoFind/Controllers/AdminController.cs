@@ -3,6 +3,7 @@ using IskoFind.Models;
 using IskoFind.Models.Entities;
 using IskoFind.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -88,6 +89,39 @@ namespace IskoFind.Controllers
             return View(vm);
         }
 
+        // Full moderator review page for one listing, including all photos and reports.
+        [HttpGet]
+        public async Task<IActionResult> Details(int itemId)
+        {
+            var admin = await GetCurrentAdminAsync();
+            if (admin == null)
+            {
+                TempData["ToastError"] = "OSAS Moderator authorization required.";
+                return RedirectToAction("Index", "Home");
+            }
+
+            var item = await _dbContext.Items
+                .AsNoTracking()
+                .Include(i => i.Images)
+                .Include(i => i.User)
+                .Include(i => i.Reports)
+                    .ThenInclude(r => r.Reporter)
+                .FirstOrDefaultAsync(i => i.ItemId == itemId);
+
+            if (item == null)
+            {
+                TempData["ToastError"] = "The requested listing could not be found.";
+                return RedirectToAction(nameof(Index));
+            }
+
+            ViewData["NavUser"] = admin;
+            ViewData["ActiveNav"] = "admin";
+            ViewData["IsAdmin"] = true;
+            ViewData["UnreadCount"] = await GetUnreadCountAsync(admin.Id);
+
+            return View(item);
+        }
+
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> ApprovePost(int itemId)
@@ -137,27 +171,191 @@ namespace IskoFind.Controllers
         public async Task<IActionResult> EditPost(
             int itemId,
             string title,
+            string category,
+            string description,
+            string? identifyingFeatures,
+            string itemType,
+            DateTime? dateOccurred,
+            string campus,
             string location,
+            string? specificSpot,
+            string? currentCustody,
+            string? secretDetail,
+            bool blurSensitive,
             string status,
-            string moderationStatus)
+            string moderationStatus,
+            IFormFile? photoFile,
+            bool removePhoto = false)
         {
             var admin = await GetCurrentAdminAsync();
             if (admin == null) return RedirectToAction("Index", "Home");
 
-            var item = await _dbContext.Items.FirstOrDefaultAsync(i => i.ItemId == itemId);
-            if (item != null)
+            var item = await _dbContext.Items
+                .Include(i => i.Images)
+                .FirstOrDefaultAsync(i => i.ItemId == itemId);
+
+            if (item == null)
             {
-                if (!string.IsNullOrWhiteSpace(title)) item.Title = title.Trim();
-                if (!string.IsNullOrWhiteSpace(location)) item.Location = location.Trim();
-                if (!string.IsNullOrWhiteSpace(status)) item.Status = status.Trim();
-                if (!string.IsNullOrWhiteSpace(moderationStatus)) item.ModerationStatus = moderationStatus.Trim();
+                TempData["ToastError"] = "The listing could not be found.";
+                return RedirectToAction(nameof(Index));
+            }
+
+            if (string.IsNullOrWhiteSpace(title) ||
+                string.IsNullOrWhiteSpace(category) ||
+                string.IsNullOrWhiteSpace(description) ||
+                string.IsNullOrWhiteSpace(location))
+            {
+                TempData["ToastError"] = "Title, category, description, and location are required.";
+                return RedirectToAction(nameof(Details), new { itemId });
+            }
+
+            var normalizedType = string.IsNullOrWhiteSpace(itemType)
+                ? string.Empty
+                : itemType.Trim().ToLowerInvariant();
+
+            if (normalizedType is not ("found" or "lost" or "missing"))
+            {
+                TempData["ToastError"] = "Choose either a lost or found listing type.";
+                return RedirectToAction(nameof(Details), new { itemId });
+            }
+
+            var allowedStatuses = new[]
+            {
+                "Lost", "Missing", "Found", "Unclaimed", "Pending Claim",
+                "Reunited", "Successfully Returned"
+            };
+            var allowedModerationStatuses = new[]
+            {
+                "Active", "Pending Verification", "Flagged", "Archived"
+            };
+
+            if (!allowedStatuses.Contains(status?.Trim(), StringComparer.OrdinalIgnoreCase) ||
+                !allowedModerationStatuses.Contains(moderationStatus?.Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                TempData["ToastError"] = "The selected listing or moderation status is invalid.";
+                return RedirectToAction(nameof(Details), new { itemId });
+            }
+
+            if (photoFile != null && photoFile.Length > 0)
+            {
+                var extension = Path.GetExtension(photoFile.FileName).ToLowerInvariant();
+                var allowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ".jpg", ".jpeg", ".png", ".webp", ".gif"
+                };
+
+                if (!allowedExtensions.Contains(extension))
+                {
+                    TempData["ToastError"] = "Only JPG, PNG, WEBP, or GIF images are allowed.";
+                    return RedirectToAction(nameof(Details), new { itemId });
+                }
+
+                if (photoFile.Length > 5 * 1024 * 1024)
+                {
+                    TempData["ToastError"] = "The replacement image must not exceed 5 MB.";
+                    return RedirectToAction(nameof(Details), new { itemId });
+                }
+            }
+
+            var oldImagePaths = new List<string>();
+            string? newImagePath = null;
+            string? uploadedImagePath = null;
+
+            try
+            {
+                // Removing the gallery and uploading a new photo can be done together.
+                if (removePhoto)
+                {
+                    oldImagePaths.AddRange(item.Images
+                        .Where(i => !string.IsNullOrWhiteSpace(i.ImagePath))
+                        .Select(i => i.ImagePath));
+
+                    _dbContext.RemoveRange(item.Images);
+                }
+
+                if (photoFile != null && photoFile.Length > 0)
+                {
+                    newImagePath = await SaveModerationImageAsync(photoFile);
+                    uploadedImagePath = newImagePath;
+
+                    if (!removePhoto)
+                    {
+                        // Replace the first/primary image while preserving any additional photos.
+                        var primaryImage = item.Images
+                            .OrderBy(i => i.UploadedAt)
+                            .FirstOrDefault();
+
+                        if (primaryImage != null)
+                        {
+                            oldImagePaths.Add(primaryImage.ImagePath);
+                            primaryImage.ImagePath = newImagePath;
+                            primaryImage.UploadedAt = DateTime.UtcNow;
+                            newImagePath = null; // The path is now tracked by EF.
+                        }
+                        else
+                        {
+                            item.Images.Add(new ItemImage
+                            {
+                                ImagePath = newImagePath,
+                                UploadedAt = DateTime.UtcNow
+                            });
+                            newImagePath = null; // The path is now tracked by EF.
+                        }
+                    }
+                    else
+                    {
+                        item.Images.Add(new ItemImage
+                        {
+                            ImagePath = newImagePath,
+                            UploadedAt = DateTime.UtcNow
+                        });
+                        newImagePath = null; // The path is now tracked by EF.
+                    }
+                }
+
+                item.Title = title.Trim();
+                item.Category = category.Trim();
+                item.Description = description.Trim();
+                item.IdentifyingFeatures = identifyingFeatures?.Trim() ?? string.Empty;
+                item.ItemType = normalizedType == "missing" ? "lost" : normalizedType;
+                if (dateOccurred.HasValue)
+                {
+                    item.DateOccurred = DateTime.SpecifyKind(dateOccurred.Value, DateTimeKind.Utc);
+                }
+                item.Campus = campus?.Trim() ?? string.Empty;
+                item.Location = location.Trim();
+                item.SpecificSpot = specificSpot?.Trim();
+                item.CurrentCustody = currentCustody?.Trim();
+                item.SecretDetail = secretDetail?.Trim();
+                item.BlurSensitive = blurSensitive;
+                item.Status = status.Trim();
+                item.ModerationStatus = moderationStatus.Trim();
+                item.IsHidden = string.Equals(item.ModerationStatus, "Archived", StringComparison.OrdinalIgnoreCase);
                 item.UpdatedAt = DateTime.UtcNow;
 
                 await _dbContext.SaveChangesAsync();
-                TempData["ToastSuccess"] = $"Updated post '{item.Title}'.";
+                uploadedImagePath = null; // The new file is now referenced by the committed database row.
+
+                // Delete old files only after the database update succeeds.
+                foreach (var oldPath in oldImagePaths.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    DeleteUploadedImage(oldPath);
+                }
+
+                TempData["ToastSuccess"] = $"Updated '{item.Title}'.";
+            }
+            catch
+            {
+                // If saving failed after a new upload, clean up the unreferenced file.
+                if (!string.IsNullOrWhiteSpace(uploadedImagePath))
+                {
+                    DeleteUploadedImage(uploadedImagePath);
+                }
+
+                throw;
             }
 
-            return RedirectToAction("Index");
+            return RedirectToAction(nameof(Details), new { itemId });
         }
 
         [HttpPost]
@@ -203,25 +401,20 @@ namespace IskoFind.Controllers
 
             if (item != null)
             {
-                var webRoot = string.IsNullOrWhiteSpace(_environment.WebRootPath)
-                    ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
-                    : _environment.WebRootPath;
-
-                foreach (var img in item.Images)
-                {
-                    if (!string.IsNullOrWhiteSpace(img.ImagePath) && img.ImagePath.StartsWith("/uploads/", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var diskPath = Path.Combine(webRoot, img.ImagePath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
-                        if (System.IO.File.Exists(diskPath))
-                        {
-                            System.IO.File.Delete(diskPath);
-                        }
-                    }
-                }
+                var imagePaths = item.Images
+                    .Where(img => !string.IsNullOrWhiteSpace(img.ImagePath))
+                    .Select(img => img.ImagePath)
+                    .ToList();
 
                 var title = item.Title;
                 _dbContext.Items.Remove(item);
                 await _dbContext.SaveChangesAsync();
+
+                foreach (var imagePath in imagePaths)
+                {
+                    DeleteUploadedImage(imagePath);
+                }
+
                 TempData["ToastSuccess"] = $"Deleted post '{title}'.";
             }
 
@@ -440,6 +633,57 @@ namespace IskoFind.Controllers
             }
 
             return RedirectToAction("Audit");
+        }
+
+        private async Task<string> SaveModerationImageAsync(IFormFile file)
+        {
+            var webRoot = string.IsNullOrWhiteSpace(_environment.WebRootPath)
+                ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+                : _environment.WebRootPath;
+
+            var uploadDirectory = Path.Combine(webRoot, "uploads", "items");
+            Directory.CreateDirectory(uploadDirectory);
+
+            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+            var fileName = $"{Guid.NewGuid():N}{extension}";
+            var fullPath = Path.Combine(uploadDirectory, fileName);
+
+            await using (var stream = new FileStream(fullPath, FileMode.CreateNew))
+            {
+                await file.CopyToAsync(stream);
+            }
+
+            return $"/uploads/items/{fileName}";
+        }
+
+        private void DeleteUploadedImage(string? imagePath)
+        {
+            if (string.IsNullOrWhiteSpace(imagePath) ||
+                !imagePath.StartsWith("/uploads/", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var webRoot = string.IsNullOrWhiteSpace(_environment.WebRootPath)
+                ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+                : _environment.WebRootPath;
+
+            var uploadsRoot = Path.GetFullPath(Path.Combine(webRoot, "uploads"))
+                + Path.DirectorySeparatorChar;
+            var diskPath = Path.GetFullPath(Path.Combine(
+                webRoot,
+                imagePath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)));
+
+            // Only delete files contained inside wwwroot/uploads.
+            if (!diskPath.StartsWith(uploadsRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (System.IO.File.Exists(diskPath))
+            {
+                System.IO.File.Delete(diskPath);
+            }
         }
     }
 }

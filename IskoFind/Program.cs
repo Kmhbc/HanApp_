@@ -306,19 +306,8 @@ static async Task SeedLocalAccountAsync(
     var roleManager = scope.ServiceProvider
         .GetRequiredService<RoleManager<IdentityRole>>();
 
-    // Ensure the Student role exists.
-    if (!await roleManager.RoleExistsAsync("Student"))
-    {
-        var roleResult = await roleManager.CreateAsync(
-            new IdentityRole("Student"));
-
-        if (!roleResult.Succeeded)
-        {
-            throw new Exception(string.Join(
-                "; ",
-                roleResult.Errors.Select(e => e.Description)));
-        }
-    }
+    // Ensure Student and Admin roles exist.
+    await PupAuthHelper.EnsureRolesExistAsync(roleManager);
 
     // Look for an existing account.
     var user = await userManager.FindByEmailAsync(email);
@@ -330,7 +319,9 @@ static async Task SeedLocalAccountAsync(
             UserName = email,
             Email = email,
             EmailConfirmed = true,
-            FullName = fullName ?? email
+            FullName = fullName ?? email,
+            IsSuspended = false,
+            CreatedAt = DateTime.UtcNow
         };
 
         // Creates the account and hashes the password.
@@ -361,10 +352,12 @@ static async Task SeedLocalAccountAsync(
         Console.WriteLine($"Added local password to: {email}");
     }
 
-    // Ensure the account has the Student role.
-    if (!await userManager.IsInRoleAsync(user, "Student"))
+    // Always ensure the Student role.
+    if (!await userManager.IsInRoleAsync(
+        user, PupAuthHelper.RoleStudent))
     {
-        var result = await userManager.AddToRoleAsync(user, "Student");
+        var result = await userManager.AddToRoleAsync(
+            user, PupAuthHelper.RoleStudent);
 
         if (!result.Succeeded)
         {
@@ -372,6 +365,28 @@ static async Task SeedLocalAccountAsync(
                 "; ",
                 result.Errors.Select(e => e.Description)));
         }
+    }
+
+    // Optional development Admin assignment.
+    var makeAdmin = bool.TryParse(
+        configuration["HanappSeed:MakeAdmin"],
+        out var enabled) && enabled;
+
+    if (makeAdmin &&
+        !await userManager.IsInRoleAsync(
+            user, PupAuthHelper.RoleAdmin))
+    {
+        var result = await userManager.AddToRoleAsync(
+            user, PupAuthHelper.RoleAdmin);
+
+        if (!result.Succeeded)
+        {
+            throw new Exception(string.Join(
+                "; ",
+                result.Errors.Select(e => e.Description)));
+        }
+
+        Console.WriteLine($"Granted development Admin role to: {email}");
     }
 
     Console.WriteLine("Local account seeding completed.");

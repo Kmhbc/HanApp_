@@ -1,3 +1,4 @@
+
 using IskoFind.Data;
 using IskoFind.Models;
 using IskoFind.Models.Entities;
@@ -5,6 +6,8 @@ using IskoFind.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace IskoFind.Controllers
 {
@@ -13,15 +16,18 @@ namespace IskoFind.Controllers
         private readonly ApplicationDbContext _dbContext;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly RoleManager<IdentityRole> _roleManager;
+        private readonly IWebHostEnvironment _environment;
 
         public ProfileController(
             ApplicationDbContext dbContext,
             UserManager<ApplicationUser> userManager,
-            RoleManager<IdentityRole> roleManager)
+            RoleManager<IdentityRole> roleManager,
+            IWebHostEnvironment environment)
         {
             _dbContext = dbContext;
             _userManager = userManager;
             _roleManager = roleManager;
+            _environment = environment;
         }
 
         private Task<ApplicationUser?> GetCurrentUserAsync() =>
@@ -36,9 +42,12 @@ namespace IskoFind.Controllers
         public async Task<IActionResult> Index(string tab = "posts")
         {
             var user = await GetCurrentUserAsync();
+
             if (user == null)
             {
-                TempData["ToastError"] = "Please sign in with your PUP email to view your Profile.";
+                TempData["ToastError"] =
+                    "Please sign in with your PUP email to view your Profile.";
+
                 return RedirectToAction("Index", "Home");
             }
 
@@ -50,15 +59,21 @@ namespace IskoFind.Controllers
                 .ToListAsync();
 
             var activePosts = myPosts
-                .Where(i => i.Status != "Reunited" && i.Status != "Successfully Returned")
+                .Where(i =>
+                    i.Status != "Reunited" &&
+                    i.Status != "Successfully Returned")
                 .ToList();
 
             var resolvedHandovers = await _dbContext.Items
                 .AsNoTracking()
                 .Include(i => i.Images)
-                .Where(i => (i.UserId == user.Id ||
-                             i.Claims.Any(c => c.ClaimantId == user.Id && c.Status == "Approved")) &&
-                            (i.Status == "Reunited" || i.Status == "Successfully Returned"))
+                .Where(i =>
+                    (i.UserId == user.Id ||
+                     i.Claims.Any(c =>
+                         c.ClaimantId == user.Id &&
+                         c.Status == "Approved")) &&
+                    (i.Status == "Reunited" ||
+                     i.Status == "Successfully Returned"))
                 .OrderByDescending(i => i.CreatedAt)
                 .ToListAsync();
 
@@ -67,7 +82,9 @@ namespace IskoFind.Controllers
                 .Include(c => c.Item)
                 .Include(c => c.Claimant)
                 .Include(c => c.Finder)
-                .Where(c => c.ClaimantId == user.Id || c.FinderId == user.Id)
+                .Where(c =>
+                    c.ClaimantId == user.Id ||
+                    c.FinderId == user.Id)
                 .OrderByDescending(c => c.CreatedAt)
                 .ToListAsync();
 
@@ -78,7 +95,9 @@ namespace IskoFind.Controllers
                 .ToListAsync();
 
             var unreadCount = await _dbContext.ConversationParticipants
-                .CountAsync(cp => cp.UserId == user.Id && cp.HasUnread);
+                .CountAsync(cp =>
+                    cp.UserId == user.Id &&
+                    cp.HasUnread);
 
             var vm = new ProfileViewModel
             {
@@ -87,14 +106,85 @@ namespace IskoFind.Controllers
                 ClaimHistory = claimHistory,
                 ResolvedHandovers = resolvedHandovers,
                 UserWarnings = warnings,
-                TotalClaimedItems = claimHistory.Count(c => c.ClaimantId == user.Id),
-                TotalFoundItems = myPosts.Count(i => PupAuthHelper.NormalizeItemType(i.ItemType) == "found"),
+                TotalClaimedItems = claimHistory.Count(
+                    c => c.ClaimantId == user.Id),
+                TotalFoundItems = myPosts.Count(
+                    i => PupAuthHelper.NormalizeItemType(i.ItemType) == "found"),
                 ActiveSubTab = tab,
                 UnreadMessagesCount = unreadCount,
-                IsModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin)
+                IsModerator = await _userManager.IsInRoleAsync(
+                    user, PupAuthHelper.RoleAdmin)
             };
 
             return View(vm);
+        }
+
+        // DEVELOPMENT-ONLY moderator role toggle.
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> ToggleModeratorRole()
+        {
+            // Never expose this functionality in production.
+            if (!_environment.IsDevelopment())
+            {
+                return NotFound();
+            }
+
+            var user = await GetCurrentUserAsync();
+
+            if (user == null)
+            {
+                return RedirectToAction("Index", "Home");
+            }
+
+            await PupAuthHelper.EnsureRolesExistAsync(_roleManager);
+
+            var isModerator = await _userManager.IsInRoleAsync(
+                user, PupAuthHelper.RoleAdmin);
+
+            IdentityResult result;
+
+            if (isModerator)
+            {
+                result = await _userManager.RemoveFromRoleAsync(
+                    user, PupAuthHelper.RoleAdmin);
+            }
+            else
+            {
+                result = await _userManager.AddToRoleAsync(
+                    user, PupAuthHelper.RoleAdmin);
+            }
+
+            if (!result.Succeeded)
+            {
+                TempData["ToastError"] = string.Join(
+                    "; ",
+                    result.Errors.Select(e => e.Description));
+            }
+            else
+            {
+                // Rebuild the authentication principal using the updated database roles.
+                var updatedPrincipal =
+                    await PupAuthHelper.BuildCookiePrincipalAsync(
+                        _userManager,
+                        user);
+
+                // Replace the existing authentication cookie.
+                await HttpContext.SignInAsync(
+                    CookieAuthenticationDefaults.AuthenticationScheme,
+                    updatedPrincipal,
+                    new AuthenticationProperties
+                    {
+                        IsPersistent = false,
+                        AllowRefresh = true
+                    });
+
+                TempData["ToastSuccess"] = isModerator
+                    ? "Moderator privileges removed."
+                    : "Development moderator privileges granted.";
+            }
+
+            return RedirectToAction(nameof(Index));
         }
     }
 }

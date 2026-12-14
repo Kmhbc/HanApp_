@@ -1,0 +1,313 @@
+@model IskoFind.Models.Entities.Item
+@using IskoFind.Services
+@using IskoFind.Models.Entities
+@{
+    ViewData["Title"] = $"Review Listing - {Model.Title}";
+    var poster = Model.User;
+    var images = Model.Images?.OrderBy(i => i.UploadedAt).ToList() ?? new List<ItemImage>();
+    var reports = Model.Reports?.OrderByDescending(r => r.CreatedAt).ToList() ?? new List<Report>();
+    var pendingReports = reports.Count(r => r.Status == "Pending");
+}
+
+<div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-10">
+    <partial name="_AppNavbar" />
+
+    <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        <section class="hanapp-cork-board rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+                <span class="font-stats inline-block px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">OSAS / Moderator Console</span>
+                <h1 class="font-display text-2xl font-bold text-[#7A0000] mt-1">Listing Review</h1>
+                <p class="text-xs text-[#4D2612] mt-1">Inspect the complete listing, review all reports, and make a moderation decision.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <a asp-action="Index" class="px-4 py-2 rounded-full bg-[#E5B84B] text-[#1D120C] border-2 border-[#7A0000] text-xs font-bold">← Back to Queue</a>
+                <a asp-action="Audit" class="px-4 py-2 rounded-full bg-white text-[#7A0000] border-2 border-[#7A0000] text-xs font-bold">User &amp; Claim Audit</a>
+            </div>
+        </section>
+
+        <section class="grid lg:grid-cols-12 gap-6 items-start">
+            <!-- Listing information and photographs -->
+            <div class="lg:col-span-7 space-y-5">
+                <article class="hanapp-paper-card rounded-2xl overflow-hidden">
+                    <div class="p-4 sm:p-5 bg-[#7A0000] text-white border-b-4 border-[#E5B84B] flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <span class="font-stats text-[10px] uppercase tracking-wider text-[#E5B84B]">Listing #@Model.ItemId</span>
+                            <h2 class="font-display text-xl font-bold mt-0.5">@Model.Title</h2>
+                        </div>
+                        <div class="flex flex-wrap gap-1.5">
+                            <span class="font-stats px-2.5 py-1 rounded-full bg-white/15 text-xs font-bold">@PupAuthHelper.NormalizeItemType(Model.ItemType).ToUpperInvariant()</span>
+                            <span class="font-stats px-2.5 py-1 rounded-full bg-[#E5B84B] text-[#1D120C] text-xs font-bold">@Model.ModerationStatus</span>
+                        </div>
+                    </div>
+
+                    <div class="p-4 sm:p-5 space-y-4">
+                        @if (images.Count > 0)
+                        {
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                @foreach (var image in images)
+                                {
+                                    <a href="@image.ImagePath" target="_blank" rel="noopener noreferrer" class="block rounded-xl overflow-hidden border border-[#DEC29B] bg-[#FAF5E8]">
+                                        <img src="@image.ImagePath" alt="Photo for @Model.Title" class="w-full h-64 object-contain" />
+                                    </a>
+                                }
+                            </div>
+                            <p class="text-[10px] text-[#4D2612]/70">Select a photo to open the original image in a new tab.</p>
+                        }
+                        else
+                        {
+                            <div class="h-56 rounded-xl border-2 border-dashed border-[#DEC29B] bg-[#FAF5E8] flex items-center justify-center text-sm font-semibold text-[#7A0000]">No photograph attached to this listing.</div>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(Model.Description))
+                        {
+                            <div>
+                                <h3 class="font-stats text-[10px] font-bold uppercase tracking-wider text-[#7A0000]">Description</h3>
+                                <p class="text-sm text-[#4D2612] whitespace-pre-line mt-1">@Model.Description</p>
+                            </div>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(Model.IdentifyingFeatures))
+                        {
+                            <div class="border-t border-dashed border-[#DEC29B] pt-3">
+                                <h3 class="font-stats text-[10px] font-bold uppercase tracking-wider text-[#7A0000]">Identifying Features</h3>
+                                <p class="text-sm text-[#4D2612] whitespace-pre-line mt-1">@Model.IdentifyingFeatures</p>
+                            </div>
+                        }
+                    </div>
+                </article>
+
+                <article class="hanapp-paper-card rounded-2xl overflow-hidden">
+                    <div class="p-4 bg-[#DEC29B]/40 border-b border-[#DEC29B]">
+                        <h2 class="font-display text-lg font-bold text-[#7A0000]">Listing Details</h2>
+                    </div>
+                    <div class="p-4 sm:p-5 grid sm:grid-cols-2 gap-x-6 gap-y-4 text-sm">
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Category</div><div class="text-[#4D2612] mt-1">@Model.Category</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Item Type</div><div class="text-[#4D2612] mt-1">@PupAuthHelper.NormalizeItemType(Model.ItemType)</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Campus</div><div class="text-[#4D2612] mt-1">@Model.Campus</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Location</div><div class="text-[#4D2612] mt-1">@Model.Location</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Specific Spot</div><div class="text-[#4D2612] mt-1">@(string.IsNullOrWhiteSpace(Model.SpecificSpot) ? "Not provided" : Model.SpecificSpot)</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Date Occurred</div><div class="text-[#4D2612] mt-1">@Model.DateOccurred.ToString("MMM dd, yyyy • h:mm tt")</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Current Custody</div><div class="text-[#4D2612] mt-1">@(string.IsNullOrWhiteSpace(Model.CurrentCustody) ? "Not specified" : Model.CurrentCustody)</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Sensitive Details Blurred</div><div class="text-[#4D2612] mt-1">@(Model.BlurSensitive ? "Yes" : "No")</div></div>
+                        <div class="sm:col-span-2"><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Private Verification Detail</div><div class="text-[#4D2612] mt-1 whitespace-pre-line">@(string.IsNullOrWhiteSpace(Model.SecretDetail) ? "Not provided" : Model.SecretDetail)</div></div>
+                        <div><div class="font-stats text-[10px] uppercase font-bold text-[#7A0000]">Created</div><div class="text-[#4D2612] mt-1">@Model.CreatedAt.ToString("MMM dd, yyyy • h:mm tt")</div></div>
+                    </div>
+                </article>
+
+                <article class="hanapp-paper-card rounded-2xl overflow-hidden">
+                    <div class="p-4 bg-[#DEC29B]/40 border-b border-[#DEC29B]">
+                        <h2 class="font-display text-lg font-bold text-[#7A0000]">Original Poster</h2>
+                    </div>
+                    <div class="p-4 sm:p-5 grid sm:grid-cols-2 gap-3 text-sm">
+                        <div><span class="font-stats text-[10px] font-bold uppercase text-[#7A0000]">Name</span><p class="text-[#4D2612] mt-1">@(poster?.FullName ?? "Unknown")</p></div>
+                        <div><span class="font-stats text-[10px] font-bold uppercase text-[#7A0000]">Email</span><p class="text-[#4D2612] mt-1">@(poster?.Email ?? "Not available")</p></div>
+                        <div><span class="font-stats text-[10px] font-bold uppercase text-[#7A0000]">Student Number</span><p class="text-[#4D2612] mt-1">@(poster?.StudentNumber ?? "Not available")</p></div>
+                        <div><span class="font-stats text-[10px] font-bold uppercase text-[#7A0000]">College / Program</span><p class="text-[#4D2612] mt-1">@(poster?.College ?? "Not provided") · @(poster?.ProgramYear ?? "Not provided")</p></div>
+                    </div>
+                </article>
+            </div>
+
+            <!-- Moderation decisions and report history -->
+            <aside class="lg:col-span-5 space-y-5">
+                <section class="hanapp-paper-card rounded-2xl p-5 space-y-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <h2 class="font-display text-lg font-bold text-[#7A0000]">Moderation Decision</h2>
+                        <span class="font-stats px-2.5 py-1 rounded-full bg-[#E5B84B] text-[#1D120C] text-[10px] font-bold">@pendingReports pending</span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(Model.FlagReason))
+                    {
+                        <div class="rounded-xl border border-[#7A0000]/30 bg-[#7A0000]/5 p-3 text-xs text-[#7A0000]"><strong>Current flag reason:</strong> @Model.FlagReason</div>
+                    }
+                    <form asp-action="ApprovePost" method="post">
+                                <input type="hidden" name="itemId" value="@Model.ItemId" />
+                        <button type="submit" class="w-full px-4 py-2.5 rounded-full bg-[#7A0000] text-white text-xs font-bold">✓ Approve Listing &amp; Dismiss Pending Reports</button>
+                    </form>
+                    <form asp-action="ToggleHidePost" method="post">
+                                <input type="hidden" name="itemId" value="@Model.ItemId" />
+                        <button type="submit" class="w-full px-4 py-2.5 rounded-full bg-[#DEC29B] text-[#4D2612] text-xs font-bold">@(Model.IsHidden ? "Restore Listing to Feed" : "Hide Listing from Feed")</button>
+                    </form>
+                    <form asp-action="DeletePost" method="post" onsubmit="return confirm('Permanently delete this listing and its attached records? This cannot be undone.');">
+                                <input type="hidden" name="itemId" value="@Model.ItemId" />
+                        <button type="submit" class="w-full px-4 py-2.5 rounded-full border border-[#7A0000] bg-white text-[#7A0000] text-xs font-bold">Delete Listing Permanently</button>
+                    </form>
+                </section>
+
+                <section class="hanapp-paper-card rounded-2xl overflow-hidden">
+                    <div class="p-4 bg-[#7A0000] text-white border-b-4 border-[#E5B84B]">
+                        <h2 class="font-display text-lg font-bold">Report History</h2>
+                        <p class="font-stats text-[10px] uppercase text-[#E5B84B]">@reports.Count total report(s)</p>
+                    </div>
+                    <div class="p-4 space-y-3">
+                        @if (reports.Count == 0)
+                        {
+                            <p class="text-xs text-[#4D2612]">No user reports are associated with this listing. It can still be reviewed or moderated by OSAS.</p>
+                        }
+                        else
+                        {
+                            @foreach (var report in reports)
+                            {
+                                <div class="rounded-xl border border-[#DEC29B] bg-white p-3 space-y-1.5">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="font-stats text-[10px] font-bold uppercase text-[#7A0000]">@report.Reason</span>
+                                        <span class="font-stats text-[10px] font-bold rounded-full px-2 py-0.5 @(report.Status == "Pending" ? "bg-[#7A0000] text-[#E5B84B]" : "bg-[#DEC29B]/60 text-[#4D2612]")">@report.Status</span>
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(report.Description))
+                                    {
+                                        <p class="text-xs text-[#4D2612] whitespace-pre-line">@report.Description</p>
+                                    }
+                                    <div class="flex flex-wrap justify-between gap-2 text-[10px] text-[#4D2612]/70">
+                                        <span>Reported by: @(report.Reporter?.FullName ?? "Unknown user")</span>
+                                        <span>@report.CreatedAt.ToString("MMM dd, yyyy h:mm tt")</span>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+                </section>
+            </aside>
+        </section>
+
+        <!-- Full editor -->
+        <section id="edit-listing" class="hanapp-paper-card rounded-2xl overflow-hidden">
+            <div class="p-4 sm:p-5 bg-[#7A0000] text-white border-b-4 border-[#E5B84B]">
+                <h2 class="font-display text-lg font-bold">Edit Listing</h2>
+                <p class="text-[11px] text-[#E5B84B] mt-0.5">Edit the full listing record. Existing photos remain unless you replace or remove them.</p>
+            </div>
+
+            <form asp-action="EditPost" method="post" enctype="multipart/form-data" class="p-4 sm:p-6 grid md:grid-cols-2 gap-4">
+                <input type="hidden" name="itemId" value="@Model.ItemId" />
+
+                <div class="md:col-span-2">
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Title</label>
+                    <input name="title" value="@Model.Title" required maxlength="150" class="hanapp-pill-input w-full px-4 py-2 text-sm" />
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Category</label>
+                    <input name="category" value="@Model.Category" required class="hanapp-pill-input w-full px-4 py-2 text-sm" />
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Listing Type</label>
+                    <select name="itemType" class="hanapp-pill-input w-full px-3 py-2 text-sm">
+                        <option value="lost" selected="@(PupAuthHelper.NormalizeItemType(Model.ItemType) == "lost")">Lost</option>
+                        <option value="found" selected="@(PupAuthHelper.NormalizeItemType(Model.ItemType) == "found")">Found</option>
+                    </select>
+                </div>
+                <div class="md:col-span-2">
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Description</label>
+                    <textarea name="description" rows="4" required class="hanapp-pill-input w-full px-4 py-2 text-sm">@Model.Description</textarea>
+                </div>
+                <div class="md:col-span-2">
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Identifying Features</label>
+                    <textarea name="identifyingFeatures" rows="3" class="hanapp-pill-input w-full px-4 py-2 text-sm">@Model.IdentifyingFeatures</textarea>
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Campus</label>
+                    <input name="campus" value="@Model.Campus" class="hanapp-pill-input w-full px-4 py-2 text-sm" />
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Location</label>
+                    <input name="location" value="@Model.Location" required class="hanapp-pill-input w-full px-4 py-2 text-sm" />
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Specific Spot</label>
+                    <input name="specificSpot" value="@Model.SpecificSpot" class="hanapp-pill-input w-full px-4 py-2 text-sm" />
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Date &amp; Time Occurred</label>
+                    <input type="datetime-local" name="dateOccurred" value="@Model.DateOccurred.ToString("yyyy-MM-ddTHH:mm")" class="hanapp-pill-input w-full px-4 py-2 text-sm" />
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Current Custody</label>
+                    <input name="currentCustody" value="@Model.CurrentCustody" class="hanapp-pill-input w-full px-4 py-2 text-sm" />
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Feed Status</label>
+                    <select name="status" class="hanapp-pill-input w-full px-3 py-2 text-sm">
+                        @foreach (var value in new[] { "Lost", "Missing", "Found", "Unclaimed", "Pending Claim", "Reunited", "Successfully Returned" })
+                        {
+                            <option value="@value" selected="@(string.Equals(Model.Status, value, StringComparison.OrdinalIgnoreCase))">@value</option>
+                        }
+                    </select>
+                </div>
+                <div>
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Moderation Status</label>
+                    <select name="moderationStatus" class="hanapp-pill-input w-full px-3 py-2 text-sm">
+                        @foreach (var value in new[] { "Active", "Pending Verification", "Flagged", "Archived" })
+                        {
+                            <option value="@value" selected="@(string.Equals(Model.ModerationStatus, value, StringComparison.OrdinalIgnoreCase))">@value</option>
+                        }
+                    </select>
+                </div>
+                <div class="md:col-span-2">
+                    <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Private Verification Detail</label>
+                    <textarea name="secretDetail" rows="2" class="hanapp-pill-input w-full px-4 py-2 text-sm">@Model.SecretDetail</textarea>
+                </div>
+
+                <div class="md:col-span-2 rounded-xl border border-[#DEC29B] bg-[#FAF5E8] p-4 space-y-3">
+                    <div>
+                        <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-2">Current Photos</label>
+                        @if (images.Count == 0)
+                        {
+                            <p class="text-xs text-[#4D2612]">No photos currently attached.</p>
+                        }
+                        else
+                        {
+                            <div class="flex flex-wrap gap-3">
+                                @foreach (var image in images)
+                                {
+                                    <img src="@image.ImagePath" alt="Current listing photo" class="w-24 h-24 rounded-lg object-cover border border-[#DEC29B]" />
+                                }
+                            </div>
+                        }
+                    </div>
+                    <div>
+                        <label class="font-stats block text-[10px] font-bold uppercase text-[#7A0000] mb-1">Upload Replacement Photo</label>
+                        <input id="moderation-photo" type="file" name="photoFile" accept=".jpg,.jpeg,.png,.webp,.gif,image/jpeg,image/png,image/webp,image/gif" class="block w-full text-xs text-[#4D2612]" />
+                        <p class="text-[10px] text-[#4D2612]/70 mt-1">Maximum 5 MB. Replaces the primary photo; additional photos are preserved.</p>
+                        <img id="moderation-photo-preview" class="hidden mt-3 max-h-56 rounded-xl border border-[#DEC29B] object-contain" alt="Selected replacement preview" />
+                    </div>
+                    <label class="flex items-center gap-2 text-xs text-[#7A0000] font-semibold">
+                        <input type="checkbox" name="removePhoto" value="true" class="accent-[#7A0000]" /> Remove all existing photos (you may also upload a replacement above)
+                    </label>
+                </div>
+
+                <label class="md:col-span-2 flex items-center gap-2 text-xs text-[#4D2612]">
+                    <input type="checkbox" name="blurSensitive" value="true" checked="@(Model.BlurSensitive)" class="accent-[#7A0000]" /> Blur sensitive details in the public feed
+                </label>
+
+                <div class="md:col-span-2 flex flex-wrap justify-end gap-2 border-t-2 border-dashed border-[#DEC29B] pt-4">
+                    <a asp-action="Index" class="px-5 py-2 rounded-full border border-[#7A0000] text-[#7A0000] text-xs font-bold">Back to Queue</a>
+                    <button type="submit" class="px-6 py-2 rounded-full bg-[#7A0000] text-white text-xs font-bold">Save Listing Changes</button>
+                </div>
+            </form>
+        </section>
+    </main>
+</div>
+
+<script>
+    (() => {
+        const input = document.getElementById('moderation-photo');
+        const preview = document.getElementById('moderation-photo-preview');
+        if (!input || !preview) return;
+
+        input.addEventListener('change', () => {
+            const file = input.files && input.files[0];
+            if (!file) {
+                preview.src = '';
+                preview.classList.add('hidden');
+                return;
+            }
+
+            if (!file.type.startsWith('image/')) {
+                input.value = '';
+                preview.src = '';
+                preview.classList.add('hidden');
+                alert('Please select an image file.');
+                return;
+            }
+
+            preview.src = URL.createObjectURL(file);
+            preview.classList.remove('hidden');
+        });
+    })();
+</script>
