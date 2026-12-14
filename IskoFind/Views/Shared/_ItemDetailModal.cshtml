@@ -1,34 +1,36 @@
-@using IskoFind.Models
+@using IskoFind.Models.Entities
 @using IskoFind.Services
 @using System.Text.Json
 @{
-    var detailItems = (ViewData["DetailItems"] as IEnumerable<LostFoundItem>) ?? IskoFindStore.Items;
+    var detailItems = (ViewData["DetailItems"] as IEnumerable<Item>) ?? Enumerable.Empty<Item>();
     var currentUserId = (ViewData["DetailUserId"] as string) ?? string.Empty;
 
     var payload = detailItems.Select(item =>
     {
-        var poster = IskoFindStore.Users.FirstOrDefault(u => u.Id == item.UserId);
-        var normType = IskoFindStore.NormalizeType(item.Type);
+        var poster = item.User;
+        var normType = PupAuthHelper.NormalizeItemType(item.ItemType);
+        var primaryImage = item.Images?.OrderBy(img => img.ImageId).FirstOrDefault()?.ImagePath;
+
         return new
         {
-            id = item.Id,
+            id = item.ItemId,
             type = normType,
             title = item.Title,
             category = item.Category,
             description = item.Description,
             identifyingFeatures = string.IsNullOrWhiteSpace(item.IdentifyingFeatures) ? item.Description : item.IdentifyingFeatures,
-            date = item.Date,
-            time = item.Time,
+            date = item.DateOccurred.ToString("yyyy-MM-dd"),
+            time = item.DateOccurred.ToString("HH:mm"),
             location = item.Location,
             specificSpot = item.SpecificSpot,
             custody = item.CurrentCustody,
             status = item.Status,
-            image = item.Image,
+            image = primaryImage,
             blurSensitive = item.BlurSensitive && item.UserId != currentUserId,
             isOwner = item.UserId == currentUserId,
             posterName = poster?.FullName ?? "PUP Iskolar",
-            posterCollege = poster?.College ?? "Polytechnic University of the Philippines",
-            posterVerified = poster?.Verified ?? true
+            posterCollege = !string.IsNullOrWhiteSpace(poster?.College) ? poster.College : "Polytechnic University of the Philippines",
+            posterVerified = poster?.EmailConfirmed ?? true
         };
     }).ToList();
 
@@ -74,7 +76,7 @@
                     <span id="detail-location" class="block font-bold text-[#252525] mt-0.5"></span>
                 </div>
                 <div class="bg-white rounded-xl border-[1.5px] border-[#DEC29B] p-3.5 shadow-sm">
-                    <span class="font-stats block text-[10px] font-bold uppercase tracking-[0.07em] text-[#7A0000]">Date &amp; Time</span>
+                    <span class="font-stats block text-[10px] font-bold uppercase tracking-[0.07em] text-[#7A0000]">Date & Time</span>
                     <span id="detail-datetime" class="font-stats block font-bold text-[#252525] mt-0.5"></span>
                 </div>
                 <div class="sm:col-span-2 bg-white rounded-xl border-[1.5px] border-[#DEC29B] p-3.5 shadow-sm">
@@ -122,7 +124,7 @@
     window.__hanappItems = @Html.Raw(jsonPayload);
 
     function openItemDetailModal(itemId) {
-        const item = (window.__hanappItems || []).find(x => x.id === itemId);
+        const item = (window.__hanappItems || []).find(x => String(x.id) === String(itemId));
         if (!item) return;
 
         document.getElementById('detail-status-badge').textContent = item.status;

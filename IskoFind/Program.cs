@@ -1,10 +1,15 @@
 using System.Security.Claims;
+using IskoFind.Data;
+using IskoFind.Models.Entities;
 using IskoFind.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using SecurityClaim = System.Security.Claims.Claim;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -17,11 +22,25 @@ builder.Services.AddSession(options =>
     options.Cookie.IsEssential = true;
 });
 
+builder.Services.AddDbContext<ApplicationDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+builder.Services.AddIdentityCore<ApplicationUser>(options =>
+{
+    options.User.RequireUniqueEmail = true;
+    options.Password.RequiredLength = 6;
+    options.Password.RequireNonAlphanumeric = false;
+    options.Password.RequireUppercase = false;
+})
+    .AddRoles<IdentityRole>()
+    .AddEntityFrameworkStores<ApplicationDbContext>()
+    .AddDefaultTokenProviders();
+
 var azureAd = builder.Configuration.GetSection("AzureAd");
 var instance = (azureAd["Instance"] ?? "https://login.microsoftonline.com/").TrimEnd('/');
 var tenantId = string.IsNullOrWhiteSpace(azureAd["TenantId"]) ? "common" : azureAd["TenantId"]!.Trim();
 var clientId = string.IsNullOrWhiteSpace(azureAd["ClientId"])
-    ? "00000000-0000-0000-0000-000000000000"
+    ? PupAuthHelper.PlaceholderClientId
     : azureAd["ClientId"]!.Trim();
 var clientSecret = azureAd["ClientSecret"]?.Trim();
 var callbackPath = string.IsNullOrWhiteSpace(azureAd["CallbackPath"]) ? "/signin-oidc" : azureAd["CallbackPath"]!.Trim();
@@ -39,6 +58,29 @@ builder.Services.AddAuthentication(options =>
     options.Cookie.IsEssential = true;
     options.ExpireTimeSpan = TimeSpan.FromHours(2);
     options.SlidingExpiration = true;
+
+    options.Events = new CookieAuthenticationEvents
+    {
+        OnValidatePrincipal = async context =>
+        {
+            var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrWhiteSpace(userId)) return;
+
+            var dbContext = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
+            var isSuspended = await dbContext.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId)
+                .Select(u => (bool?)u.IsSuspended)
+                .FirstOrDefaultAsync();
+
+            if (isSuspended == true)
+            {
+                context.RejectPrincipal();
+                context.HttpContext.Session.Remove(PupAuthHelper.SessionKeyUserId);
+                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            }
+        }
+    };
 })
 .AddOpenIdConnect(OpenIdConnectDefaults.AuthenticationScheme, options =>
 {
@@ -66,17 +108,19 @@ builder.Services.AddAuthentication(options =>
     options.Scope.Add("email");
 
     options.TokenValidationParameters.NameClaimType = "name";
+    options.TokenValidationParameters.RoleClaimType = ClaimTypes.Role;
     options.TokenValidationParameters.ValidateIssuer = !tenantId.Equals("common", StringComparison.OrdinalIgnoreCase)
                                                       && !tenantId.Equals("organizations", StringComparison.OrdinalIgnoreCase);
 
     options.Events = new OpenIdConnectEvents
     {
-        OnTokenValidated = context =>
+        OnTokenValidated = async context =>
         {
-            var logger = context.HttpContext.RequestServices
+            var services = context.HttpContext.RequestServices;
+            var logger = services
                 .GetRequiredService<ILoggerFactory>()
                 .CreateLogger("MicrosoftOidc");
-            var tempDataFactory = context.HttpContext.RequestServices
+            var tempDataFactory = services
                 .GetRequiredService<ITempDataDictionaryFactory>();
 
             var email = PupAuthHelper.ExtractEmail(context.Principal);
@@ -90,21 +134,77 @@ builder.Services.AddAuthentication(options =>
                 tempData.Save();
 
                 context.Fail("Only @iskolarngbayan.pup.edu.ph accounts are allowed.");
-                return Task.CompletedTask;
+                return;
             }
 
-            var displayName = PupAuthHelper.ExtractDisplayName(context.Principal, email!);
-            var user = PupAuthHelper.FindOrCreateInMemoryUser(email!, displayName);
+            var dbContext = services.GetRequiredService<ApplicationDbContext>();
+            var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
+            var roleManager = services.GetRequiredService<RoleManager<IdentityRole>>();
 
-            // Normalize claims on the cookie principal
+            var displayName = PupAuthHelper.ExtractDisplayName(context.Principal, email!);
+            var entraObjectId = PupAuthHelper.ExtractEntraObjectId(context.Principal);
+            var entraTenantId = PupAuthHelper.ExtractEntraTenantId(context.Principal);
+
+            var user = await PupAuthHelper.FindOrCreateEntraUserAsync(
+                dbContext,
+                userManager,
+                roleManager,
+                email!,
+                displayName,
+                entraObjectId,
+                entraTenantId);
+
+            if (user == null)
+            {
+                logger.LogError("Failed to provision or resolve database user for PUP email {Email}.", email);
+
+                var tempData = tempDataFactory.GetTempData(context.HttpContext);
+                tempData["ToastError"] = "Unable to complete account sign-in. Please try again.";
+                tempData.Save();
+
+                context.Fail("Unable to provision user account.");
+                return;
+            }
+
+            if (user.IsSuspended)
+            {
+                logger.LogWarning("Rejected Microsoft sign-in for suspended account {Email}.", user.Email);
+
+                var tempData = tempDataFactory.GetTempData(context.HttpContext);
+                tempData["ToastError"] = "This account is currently suspended by OSAS Moderation.";
+                tempData.Save();
+
+                context.Fail("Account is suspended.");
+                return;
+            }
+
+            // Normalize claims on the cookie principal so NameIdentifier and Role claims match ASP.NET Core Identity
             if (context.Principal?.Identity is ClaimsIdentity identity)
             {
+                var existingNameId = identity.FindFirst(ClaimTypes.NameIdentifier);
+                if (existingNameId != null)
+                {
+                    identity.RemoveClaim(existingNameId);
+                }
+                identity.AddClaim(new SecurityClaim(ClaimTypes.NameIdentifier, user.Id));
+
                 if (!identity.HasClaim(c => c.Type == ClaimTypes.Email))
-                    identity.AddClaim(new Claim(ClaimTypes.Email, user.Email));
+                    identity.AddClaim(new SecurityClaim(ClaimTypes.Email, user.Email ?? email!));
+
                 if (!identity.HasClaim(c => c.Type == ClaimTypes.Name))
-                    identity.AddClaim(new Claim(ClaimTypes.Name, user.FullName));
-                if (!identity.HasClaim(c => c.Type == ClaimTypes.NameIdentifier))
-                    identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, user.Id));
+                    identity.AddClaim(new SecurityClaim(ClaimTypes.Name, user.FullName));
+
+                if (!string.IsNullOrWhiteSpace(user.EntraObjectId) && !identity.HasClaim(c => c.Type == "oid"))
+                    identity.AddClaim(new SecurityClaim("oid", user.EntraObjectId));
+
+                var roles = await userManager.GetRolesAsync(user);
+                foreach (var role in roles)
+                {
+                    if (!identity.HasClaim(c => c.Type == ClaimTypes.Role && c.Value == role))
+                    {
+                        identity.AddClaim(new SecurityClaim(ClaimTypes.Role, role));
+                    }
+                }
             }
 
             context.HttpContext.Session.SetString(PupAuthHelper.SessionKeyUserId, user.Id);
@@ -114,7 +214,6 @@ builder.Services.AddAuthentication(options =>
             successTempData.Save();
 
             logger.LogInformation("Microsoft sign-in succeeded for PUP account {Email}.", user.Email);
-            return Task.CompletedTask;
         },
         OnAuthenticationFailed = context =>
         {
@@ -159,7 +258,11 @@ builder.Services.AddAuthentication(options =>
 });
 
 var app = builder.Build();
-
+// Development-only local account seeding
+if (app.Environment.IsDevelopment())
+{
+    await SeedLocalAccountAsync(app.Services, builder.Configuration);
+}
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Home/Error");
@@ -179,3 +282,97 @@ app.MapControllerRoute(
     pattern: "{controller=Home}/{action=Index}/{id?}");
 
 app.Run();
+
+static async Task SeedLocalAccountAsync(
+    IServiceProvider services,
+    IConfiguration configuration)
+{
+    var email = configuration["HanappSeed:Email"];
+    var password = configuration["HanappSeed:Password"];
+    var fullName = configuration["HanappSeed:FullName"];
+
+    // Do nothing if credentials aren't configured.
+    if (string.IsNullOrWhiteSpace(email) ||
+        string.IsNullOrWhiteSpace(password))
+    {
+        return;
+    }
+
+    using var scope = services.CreateScope();
+
+    var userManager = scope.ServiceProvider
+        .GetRequiredService<UserManager<ApplicationUser>>();
+
+    var roleManager = scope.ServiceProvider
+        .GetRequiredService<RoleManager<IdentityRole>>();
+
+    // Ensure the Student role exists.
+    if (!await roleManager.RoleExistsAsync("Student"))
+    {
+        var roleResult = await roleManager.CreateAsync(
+            new IdentityRole("Student"));
+
+        if (!roleResult.Succeeded)
+        {
+            throw new Exception(string.Join(
+                "; ",
+                roleResult.Errors.Select(e => e.Description)));
+        }
+    }
+
+    // Look for an existing account.
+    var user = await userManager.FindByEmailAsync(email);
+
+    if (user == null)
+    {
+        user = new ApplicationUser
+        {
+            UserName = email,
+            Email = email,
+            EmailConfirmed = true,
+            FullName = fullName ?? email
+        };
+
+        // Creates the account and hashes the password.
+        var result = await userManager.CreateAsync(user, password);
+
+        if (!result.Succeeded)
+        {
+            throw new Exception(string.Join(
+                "; ",
+                result.Errors.Select(e => e.Description)));
+        }
+
+        Console.WriteLine($"Created local account: {email}");
+    }
+    else if (!await userManager.HasPasswordAsync(user))
+    {
+        // Give an existing externally-created account
+        // a local password if it doesn't already have one.
+        var result = await userManager.AddPasswordAsync(user, password);
+
+        if (!result.Succeeded)
+        {
+            throw new Exception(string.Join(
+                "; ",
+                result.Errors.Select(e => e.Description)));
+        }
+
+        Console.WriteLine($"Added local password to: {email}");
+    }
+
+    // Ensure the account has the Student role.
+    if (!await userManager.IsInRoleAsync(user, "Student"))
+    {
+        var result = await userManager.AddToRoleAsync(user, "Student");
+
+        if (!result.Succeeded)
+        {
+            throw new Exception(string.Join(
+                "; ",
+                result.Errors.Select(e => e.Description)));
+        }
+    }
+
+    Console.WriteLine("Local account seeding completed.");
+}

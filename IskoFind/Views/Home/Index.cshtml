@@ -1,13 +1,24 @@
-﻿@model IskoFind.Models.DashboardViewModel
+@model IskoFind.Models.DashboardViewModel
 @using IskoFind.Services
+@using IskoFind.Models
+@using IskoFind.Models.Entities
 @{
     ViewData["Title"] = "Hanapp — PUP Lost and Found";
     var user = Model.CurrentUser;
 
-    var allStoreItems = IskoFindStore.Items;
-    var reunitedCount = allStoreItems.Count(i => i.Status == "Reunited" || i.Status == "Successfully Returned");
-    var foundSafeCount = allStoreItems.Count(i => IskoFindStore.NormalizeType(i.Type) == "found" && i.Status != "Reunited" && i.Status != "Successfully Returned" && !i.IsHidden);
-    var activeSearchCount = allStoreItems.Count(i => IskoFindStore.NormalizeType(i.Type) == "lost" && i.Status != "Reunited" && i.Status != "Successfully Returned" && !i.IsHidden);
+    // Public preview and dashboard counts come from the controller's database-backed ViewModel.
+    var reunitedCount = Model.ReunitedItemsCount;
+    var foundSafeCount = Model.FoundItemsCount;
+    var activeSearchCount = Model.LostItemsCount;
+    var allStoreItems = Model.RecentItems
+        .Concat(Model.Items)
+        .Where(i => !i.IsHidden)
+        .DistinctBy(i => i.ItemId)
+        .OrderByDescending(i => i.CreatedAt)
+        .ToList();
+    var campusLocations = (Model.CampusLocations != null && Model.CampusLocations.Count > 0)
+        ? Model.CampusLocations
+        : IskoFindConstants.DefaultPupLocations.ToList();
 }
 
 @if (user == null)
@@ -302,7 +313,7 @@
             </div>
 
             <div class="p-5 pb-3 flex flex-wrap gap-2 border-b-2 border-dashed border-[#DEC29B]">
-                <button type="button" onclick="filterPreviewItems('all', this)" class="preview-filter-btn font-stats px-4 py-1.5 rounded-full text-xs font-bold bg-[#7A0000] text-white cursor-pointer">All (@allStoreItems.Count(i => !i.IsHidden))</button>
+                <button type="button" onclick="filterPreviewItems('all', this)" class="preview-filter-btn font-stats px-4 py-1.5 rounded-full text-xs font-bold bg-[#7A0000] text-white cursor-pointer">All (@Model.TotalVisibleItemsCount)</button>
                 <button type="button" onclick="filterPreviewItems('found', this)" class="preview-filter-btn font-stats px-4 py-1.5 rounded-full text-xs font-bold bg-[#DEC29B] text-[#4D2612] cursor-pointer">Found (@foundSafeCount)</button>
                 <button type="button" onclick="filterPreviewItems('lost', this)" class="preview-filter-btn font-stats px-4 py-1.5 rounded-full text-xs font-bold bg-[#DEC29B] text-[#4D2612] cursor-pointer">Lost (@activeSearchCount)</button>
             </div>
@@ -310,7 +321,7 @@
             <div class="overflow-y-auto grid sm:grid-cols-2 gap-4 p-5">
                 @foreach (var item in allStoreItems.Where(i => !i.IsHidden).OrderByDescending(i => i.CreatedAt))
                 {
-                    var normType = IskoFindStore.NormalizeType(item.Type);
+                    var normType = PupAuthHelper.NormalizeItemType(item.ItemType);
                     <div class="preview-item-card bg-white rounded-2xl border-2 border-[#7A0000] p-4 shadow-sm flex flex-col justify-between gap-3" data-item-type="@normType">
                         <div>
                             <div class="flex items-center justify-between gap-2 mb-2">
@@ -504,7 +515,7 @@
 else
 {
     <!-- AUTHENTICATED MAIN FEED HOMEPAGE (2.svg / 3.svg Layout) -->
-    var recentItems = IskoFindStore.Items
+    var recentItems = Model.RecentItems
         .Where(i => !i.IsHidden)
         .OrderByDescending(i => i.CreatedAt)
         .Take(2)
@@ -513,13 +524,14 @@ else
     ViewData["NavUser"] = user;
     ViewData["ActiveNav"] = "feed";
     ViewData["CardUser"] = user;
+    ViewData["SavedItemIds"] = Model.SavedItemIds;
     ViewData["ReturnUrl"] = Context.Request.Path + Context.Request.QueryString;
-    ViewData["DetailItems"] = Model.Items.Concat(recentItems).DistinctBy(i => i.Id).ToList();
+    ViewData["DetailItems"] = Model.Items.Concat(recentItems).DistinctBy(i => i.ItemId).ToList();
     ViewData["DetailUserId"] = user.Id;
 
-    var lostCount = IskoFindStore.Items.Count(i => !i.IsHidden && IskoFindStore.NormalizeType(i.Type) == "lost");
-    var foundCount = IskoFindStore.Items.Count(i => !i.IsHidden && IskoFindStore.NormalizeType(i.Type) == "found");
-    var totalVisibleCount = IskoFindStore.Items.Count(i => !i.IsHidden);
+    var lostCount = Model.LostItemsCount;
+    var foundCount = Model.FoundItemsCount;
+    var totalVisibleCount = Model.TotalVisibleItemsCount;
 
     <div class="min-h-screen bg-[#FFFBF0] flex flex-col pb-20 md:pb-8">
         <partial name="_AppNavbar" />
@@ -575,9 +587,9 @@ else
                                 {
                                     var recent = recentItems[idx];
                                     var isFirst = idx == 0;
-                                    var normRecentType = IskoFindStore.NormalizeType(recent.Type);
+                                    var normRecentType = PupAuthHelper.NormalizeItemType(recent.ItemType);
                                     <button type="button"
-                                            onclick="openItemDetailModal('@recent.Id')"
+                                            onclick="openItemDetailModal('@recent.ItemId')"
                                             class="relative w-full aspect-[670/705] group text-left cursor-pointer transition-transform hover:scale-105 @(isFirst ? "mt-0 sm:-mt-3 -rotate-2 sm:-rotate-3" : "mt-2 sm:mt-7 rotate-2")">
                                         <img src="~/images/sticky-note.svg"
                                              onerror="this.onerror=null;this.src='/images/sticky-note.jpg';"
@@ -623,7 +635,7 @@ else
                             <label for="filter-category" class="font-stats block text-[10px] font-bold uppercase tracking-[0.08em] text-white mb-1">CATEGORY</label>
                             <select id="filter-category" name="category" class="w-full min-h-[40px] px-2.5 py-2 bg-white rounded-xl text-xs font-medium text-[#252525] focus:outline-none focus:ring-2 focus:ring-[#e9bf1d]">
                                 <option value="all" selected="@(Model.CategoryFilter == "all")">All Categories</option>
-                                @foreach (var cat in IskoFindStore.Categories)
+                                @foreach (var cat in IskoFindConstants.Categories)
                                 {
                                     <option value="@cat" selected="@(Model.CategoryFilter == cat)">@cat</option>
                                 }
@@ -634,7 +646,7 @@ else
                             <label for="filter-location" class="font-stats block text-[10px] font-bold uppercase tracking-[0.08em] text-white mb-1">PUP BUILDING/LOCATION</label>
                             <select id="filter-location" name="location" class="w-full min-h-[40px] px-2.5 py-2 bg-white rounded-xl text-xs font-medium text-[#252525] focus:outline-none focus:ring-2 focus:ring-[#e9bf1d]">
                                 <option value="all" selected="@(Model.LocationFilter == "all")">All PUP Locations</option>
-                                @foreach (var loc in IskoFindStore.PupLocations)
+                                @foreach (var loc in campusLocations)
                                 {
                                     <option value="@loc" selected="@(Model.LocationFilter == loc)">@loc</option>
                                 }

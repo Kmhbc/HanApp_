@@ -1,181 +1,319 @@
-using Microsoft.AspNetCore.Mvc;
+using IskoFind.Data;
 using IskoFind.Models;
+using IskoFind.Models.Entities;
 using IskoFind.Services;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace IskoFind.Controllers
 {
     public class MessagesController : Controller
     {
-        private StudentUser? GetCurrentUser() => PupAuthHelper.ResolveCurrentUser(HttpContext, User);
+        private static readonly HashSet<string> AllowedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".jpg", ".jpeg", ".png", ".webp", ".gif"
+        };
+
+        private const long MaxUploadBytes = 5 * 1024 * 1024; // 5 MB
+
+        private readonly ApplicationDbContext _dbContext;
+        private readonly UserManager<ApplicationUser> _userManager;
+        private readonly RoleManager<IdentityRole> _roleManager;
+        private readonly IWebHostEnvironment _environment;
+
+        public MessagesController(
+            ApplicationDbContext dbContext,
+            UserManager<ApplicationUser> userManager,
+            RoleManager<IdentityRole> roleManager,
+            IWebHostEnvironment environment)
+        {
+            _dbContext = dbContext;
+            _userManager = userManager;
+            _roleManager = roleManager;
+            _environment = environment;
+        }
+
+        private Task<ApplicationUser?> GetCurrentUserAsync() =>
+            PupAuthHelper.ResolveCurrentUserAsync(
+                HttpContext,
+                User,
+                _dbContext,
+                _userManager,
+                _roleManager);
+
+        private async Task<int> GetUnreadCountAsync(string userId)
+        {
+            return await _dbContext.ConversationParticipants
+                .CountAsync(cp => cp.UserId == userId && cp.HasUnread);
+        }
 
         [HttpGet]
-        public IActionResult Index(string? id = null)
+        public async Task<IActionResult> Index(int? id = null)
         {
-            var user = GetCurrentUser();
+            var user = await GetCurrentUserAsync();
             if (user == null)
             {
                 TempData["ToastError"] = "Please sign in with your PUP email to access Messages.";
                 return RedirectToAction("Index", "Home");
             }
 
-            var myConversations = IskoFindStore.Conversations
-                .Where(c => c.Participants.Contains(user.Id) || user.Role == "admin")
-                .ToList();
+            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
 
-            var active = !string.IsNullOrEmpty(id)
-                ? myConversations.FirstOrDefault(c => c.Id == id)
-                : myConversations.FirstOrDefault();
+            IQueryable<Conversation> convQuery = _dbContext.Conversations
+                .Include(c => c.Item)
+                    .ThenInclude(i => i.Images)
+                .Include(c => c.Initiator)
+                .Include(c => c.Participants)
+                    .ThenInclude(p => p.User)
+                .Include(c => c.Messages.OrderBy(m => m.SentAt))
+                    .ThenInclude(m => m.Sender)
+                .Include(c => c.Claims);
 
-            if (active != null && active.UnreadByUserIds.Contains(user.Id))
+            if (!isModerator)
             {
-                active.UnreadByUserIds.Remove(user.Id);
+                convQuery = convQuery.Where(c => c.Participants.Any(p => p.UserId == user.Id));
             }
 
-            var activeItem = active != null
-                ? IskoFindStore.Items.FirstOrDefault(i => i.Id == active.ItemId)
-                : null;
+            var myConversations = await convQuery
+                .OrderByDescending(c => c.CreatedAt)
+                .ToListAsync();
 
-            var otherId = active?.Participants.FirstOrDefault(p => p != user.Id);
-            var otherUser = otherId != null
-                ? IskoFindStore.Users.FirstOrDefault(u => u.Id == otherId)
-                : null;
+            var active = id.HasValue
+                ? myConversations.FirstOrDefault(c => c.ConversationId == id.Value)
+                : myConversations.FirstOrDefault();
 
-            var claimant = active != null
-                ? IskoFindStore.Users.FirstOrDefault(u => u.Id == active.InitiatorId) ?? user
-                : user;
+            if (active != null)
+            {
+                var myParticipant = active.Participants.FirstOrDefault(p => p.UserId == user.Id);
+                if (myParticipant != null && myParticipant.HasUnread)
+                {
+                    myParticipant.HasUnread = false;
+                    myParticipant.LastReadAt = DateTime.UtcNow;
+                    await _dbContext.SaveChangesAsync();
+                }
+            }
+
+            var otherParticipant = active?.Participants
+                .FirstOrDefault(p => p.UserId != user.Id)?.User;
+
+            var activeClaim = active?.Claims
+                .OrderByDescending(c => c.CreatedAt)
+                .FirstOrDefault();
 
             var vm = new MessagesViewModel
             {
                 CurrentUser = user,
                 Conversations = myConversations,
                 ActiveConversation = active,
-                ActiveItem = activeItem,
-                OtherParticipant = otherUser,
-                ClaimantUser = claimant,
-                UnreadMessagesCount = IskoFindStore.GetUnreadCount(user.Id)
+                ActiveItem = active?.Item,
+                ActiveClaim = activeClaim,
+                OtherParticipant = otherParticipant,
+                ClaimantUser = active?.Initiator ?? user,
+                UnreadMessagesCount = await GetUnreadCountAsync(user.Id),
+                IsModerator = isModerator
             };
 
             return View(vm);
         }
 
         [HttpGet]
-        public IActionResult StartThread(string itemId)
+        public async Task<IActionResult> StartThread(int itemId)
         {
-            var user = GetCurrentUser();
+            var user = await GetCurrentUserAsync();
             if (user == null)
             {
                 TempData["ToastError"] = "Please sign in first to start a claim or found handover chat.";
                 return RedirectToAction("Index", "Home");
             }
 
-            var item = IskoFindStore.Items.FirstOrDefault(i => i.Id == itemId);
+            var item = await _dbContext.Items
+                .FirstOrDefaultAsync(i => i.ItemId == itemId && !i.IsHidden);
+
             if (item == null)
             {
                 TempData["ToastError"] = "Item post was not found.";
                 return RedirectToAction("Index", "Home");
             }
 
-            var existing = IskoFindStore.Conversations.FirstOrDefault(c =>
-                c.ItemId == item.Id && c.Participants.Contains(user.Id));
+            if (item.UserId == user.Id)
+            {
+                TempData["ToastError"] = "You cannot start a claim thread on your own listing.";
+                return RedirectToAction("Index", "Home");
+            }
+
+            var existing = await _dbContext.Conversations
+                .FirstOrDefaultAsync(c =>
+                    c.ItemId == item.ItemId &&
+                    c.Participants.Any(p => p.UserId == user.Id));
 
             if (existing != null)
             {
-                return RedirectToAction("Index", new { id = existing.Id });
+                return RedirectToAction("Index", new { id = existing.ConversationId });
             }
 
-            var isFoundPost = IskoFindStore.NormalizeType(item.Type) == "found";
+            var isFoundPost = PupAuthHelper.NormalizeItemType(item.ItemType) == "found";
             var actionWord = isFoundPost ? "Claim" : "Found";
+            var now = DateTime.UtcNow;
 
             var conv = new Conversation
             {
-                Id = "conv_" + Guid.NewGuid().ToString("N")[..8],
-                ItemId = item.Id,
+                ItemId = item.ItemId,
                 InitiatorId = user.Id,
-                Participants = new List<string> { user.Id, item.UserId }.Distinct().ToList(),
                 HandoverStatus = "Awaiting ID Check",
-                UnreadByUserIds = new List<string> { item.UserId },
-                SubmittedPupIdNumber = user.StudentNumber,
-                SubmittedPupIdName = user.FullName,
-                Messages = new List<ChatMessage>
+                CreatedAt = now,
+                Participants = new List<ConversationParticipant>
                 {
-                    new ChatMessage
+                    new()
                     {
-                        SenderId = "system",
+                        UserId = user.Id,
+                        JoinedAt = now,
+                        LastReadAt = now,
+                        HasUnread = false
+                    },
+                    new()
+                    {
+                        UserId = item.UserId,
+                        JoinedAt = now,
+                        HasUnread = true
+                    }
+                },
+                Messages = new List<Message>
+                {
+                    new()
+                    {
+                        SenderId = null,
                         IsSystemMessage = true,
-                        Text = $"{actionWord} handover thread opened for '{item.Title}' ({item.Location}). Use 'Verify PUP ID' to confirm official PUP identity before campus meetup.",
-                        Timestamp = DateTime.UtcNow
+                        MessageContent = $"{actionWord} handover thread opened for '{item.Title}' ({item.Location}). Use 'Verify PUP ID' to confirm official PUP identity before campus meetup.",
+                        SentAt = now
                     }
                 }
             };
 
-            IskoFindStore.Conversations.Insert(0, conv);
+            _dbContext.Conversations.Add(conv);
+            await _dbContext.SaveChangesAsync();
 
             if (item.Status == "Found" || item.Status == "Lost")
             {
                 item.Status = "Pending Claim";
                 item.ModerationStatus = "Pending Verification";
+                item.UpdatedAt = now;
             }
 
-            IskoFindStore.Claims.Insert(0, new ClaimRequest
+            _dbContext.Claims.Add(new Claim
             {
-                ItemId = item.Id,
+                ItemId = item.ItemId,
                 ClaimantId = isFoundPost ? user.Id : item.UserId,
                 FinderId = isFoundPost ? item.UserId : user.Id,
-                ConversationId = conv.Id,
+                ConversationId = conv.ConversationId,
                 Explanation = $"{actionWord} initiated via Hanapp direct chat.",
                 UniqueDetails = item.IdentifyingFeatures,
-                LostDateLocation = $"{item.Date} at {item.Location}",
+                LostDateLocation = $"{item.DateOccurred:yyyy-MM-dd} at {item.Location}",
                 SubmittedPupIdNumber = user.StudentNumber,
                 SubmittedPupIdName = user.FullName,
-                Status = "Pending"
+                Status = "Pending",
+                CreatedAt = now
             });
 
+            _dbContext.Notifications.Add(new Notification
+            {
+                UserId = item.UserId,
+                Type = "Claim",
+                Title = $"New {actionWord} Inquiry",
+                Message = $"{user.FullName} started a handover thread for '{item.Title}'.",
+                ReferenceType = "Conversation",
+                ReferenceId = conv.ConversationId,
+                IsRead = false,
+                CreatedAt = now
+            });
+
+            await _dbContext.SaveChangesAsync();
+
             TempData["ToastSuccess"] = $"{actionWord} chat started! Present or verify PUP ID inside the thread.";
-            return RedirectToAction("Index", new { id = conv.Id });
+            return RedirectToAction("Index", new { id = conv.ConversationId });
         }
 
         [HttpPost]
-        public IActionResult Send(string conversationId, string text)
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> Send(int conversationId, string text)
         {
-            var user = GetCurrentUser();
+            var user = await GetCurrentUserAsync();
             if (user == null) return RedirectToAction("Index", "Home");
 
-            var conv = IskoFindStore.Conversations.FirstOrDefault(c => c.Id == conversationId);
-            if (conv == null || string.IsNullOrWhiteSpace(text))
+            if (string.IsNullOrWhiteSpace(text))
             {
                 return RedirectToAction("Index", new { id = conversationId });
             }
 
-            conv.Messages.Add(new ChatMessage
+            var conv = await _dbContext.Conversations
+                .Include(c => c.Participants)
+                .FirstOrDefaultAsync(c => c.ConversationId == conversationId);
+
+            if (conv == null)
             {
+                return RedirectToAction("Index");
+            }
+
+            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isParticipant = conv.Participants.Any(p => p.UserId == user.Id);
+            if (!isParticipant && !isModerator)
+            {
+                TempData["ToastError"] = "You are not a participant in this conversation.";
+                return RedirectToAction("Index");
+            }
+
+            var now = DateTime.UtcNow;
+            _dbContext.Messages.Add(new Message
+            {
+                ConversationId = conv.ConversationId,
                 SenderId = user.Id,
-                Text = text.Trim(),
-                Timestamp = DateTime.UtcNow
+                IsSystemMessage = false,
+                MessageContent = text.Trim(),
+                SentAt = now
             });
 
-            foreach (var p in conv.Participants.Where(p => p != user.Id))
+            foreach (var participant in conv.Participants)
             {
-                if (!conv.UnreadByUserIds.Contains(p))
+                if (participant.UserId == user.Id)
                 {
-                    conv.UnreadByUserIds.Add(p);
+                    participant.HasUnread = false;
+                    participant.LastReadAt = now;
+                }
+                else
+                {
+                    participant.HasUnread = true;
                 }
             }
 
-            return RedirectToAction("Index", new { id = conv.Id });
+            await _dbContext.SaveChangesAsync();
+            return RedirectToAction("Index", new { id = conv.ConversationId });
         }
 
         [HttpPost]
-        public IActionResult SubmitIdVerification(
-            string conversationId,
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> SubmitIdVerification(
+            int conversationId,
             string submittedPupIdNumber,
             string submittedPupIdName,
             IFormFile? idPhotoFile)
         {
-            var user = GetCurrentUser();
+            var user = await GetCurrentUserAsync();
             if (user == null) return RedirectToAction("Index", "Home");
 
-            var conv = IskoFindStore.Conversations.FirstOrDefault(c => c.Id == conversationId);
+            var conv = await _dbContext.Conversations
+                .Include(c => c.Item)
+                .Include(c => c.Participants)
+                .Include(c => c.Claims)
+                .FirstOrDefaultAsync(c => c.ConversationId == conversationId);
+
             if (conv == null) return RedirectToAction("Index");
+
+            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            if (!conv.Participants.Any(p => p.UserId == user.Id) && !isModerator)
+            {
+                TempData["ToastError"] = "You are not authorized to submit verification on this thread.";
+                return RedirectToAction("Index");
+            }
 
             if (string.IsNullOrWhiteSpace(submittedPupIdNumber) || string.IsNullOrWhiteSpace(submittedPupIdName))
             {
@@ -183,109 +321,232 @@ namespace IskoFind.Controllers
                 return RedirectToAction("Index", new { id = conversationId });
             }
 
-            conv.SubmittedPupIdNumber = submittedPupIdNumber.Trim();
-            conv.SubmittedPupIdName = submittedPupIdName.Trim();
-
+            string? savedProofPath = null;
             if (idPhotoFile != null && idPhotoFile.Length > 0)
             {
-                using var ms = new MemoryStream();
-                idPhotoFile.CopyTo(ms);
-                conv.SubmittedPupIdPhoto = $"data:{idPhotoFile.ContentType};base64,{Convert.ToBase64String(ms.ToArray())}";
-            }
-
-            var claim = IskoFindStore.Claims.FirstOrDefault(c => c.ConversationId == conv.Id);
-            if (claim != null)
-            {
-                claim.SubmittedPupIdNumber = conv.SubmittedPupIdNumber;
-                claim.SubmittedPupIdName = conv.SubmittedPupIdName;
-                if (!string.IsNullOrEmpty(conv.SubmittedPupIdPhoto))
+                var ext = Path.GetExtension(idPhotoFile.FileName);
+                if (string.IsNullOrWhiteSpace(ext) || !AllowedImageExtensions.Contains(ext))
                 {
-                    claim.SubmittedPupIdPhoto = conv.SubmittedPupIdPhoto;
+                    TempData["ToastError"] = "Only JPG, PNG, WEBP, or GIF images are allowed for ID proof.";
+                    return RedirectToAction("Index", new { id = conversationId });
                 }
+
+                if (idPhotoFile.Length > MaxUploadBytes)
+                {
+                    TempData["ToastError"] = "ID verification image must not exceed 5 MB.";
+                    return RedirectToAction("Index", new { id = conversationId });
+                }
+
+                savedProofPath = await SaveProofImageAsync(idPhotoFile);
             }
 
-            conv.Messages.Add(new ChatMessage
+            var cleanIdNumber = submittedPupIdNumber.Trim();
+            var cleanIdName = submittedPupIdName.Trim();
+            var now = DateTime.UtcNow;
+
+            var claim = conv.Claims.OrderByDescending(c => c.CreatedAt).FirstOrDefault();
+            if (claim == null)
             {
-                SenderId = "system",
+                var isFoundPost = PupAuthHelper.NormalizeItemType(conv.Item.ItemType) == "found";
+                claim = new Claim
+                {
+                    ItemId = conv.ItemId,
+                    ClaimantId = isFoundPost ? conv.InitiatorId : conv.Item.UserId,
+                    FinderId = isFoundPost ? conv.Item.UserId : conv.InitiatorId,
+                    ConversationId = conv.ConversationId,
+                    Explanation = "Submitted PUP ID verification inside handover chat.",
+                    UniqueDetails = conv.Item.IdentifyingFeatures,
+                    LostDateLocation = $"{conv.Item.DateOccurred:yyyy-MM-dd} at {conv.Item.Location}",
+                    Status = "Pending",
+                    CreatedAt = now
+                };
+                _dbContext.Claims.Add(claim);
+            }
+
+            claim.SubmittedPupIdNumber = cleanIdNumber;
+            claim.SubmittedPupIdName = cleanIdName;
+            if (!string.IsNullOrEmpty(savedProofPath))
+            {
+                claim.ProofImagePath = savedProofPath;
+            }
+
+            _dbContext.Messages.Add(new Message
+            {
+                ConversationId = conv.ConversationId,
+                SenderId = null,
                 IsSystemMessage = true,
-                Text = $"{user.FullName} submitted PUP ID details ({conv.SubmittedPupIdName} • {conv.SubmittedPupIdNumber}) for verification.",
-                Timestamp = DateTime.UtcNow
+                MessageContent = $"{user.FullName} submitted PUP ID details ({cleanIdName} • {cleanIdNumber}) for verification.",
+                SentAt = now
             });
 
+            foreach (var participant in conv.Participants.Where(p => p.UserId != user.Id))
+            {
+                participant.HasUnread = true;
+            }
+
+            await _dbContext.SaveChangesAsync();
             TempData["ToastSuccess"] = "PUP ID verification details submitted!";
-            return RedirectToAction("Index", new { id = conv.Id });
+            return RedirectToAction("Index", new { id = conv.ConversationId });
         }
 
         [HttpPost]
-        public IActionResult VerifyHandover(string conversationId, string targetStatus = "Verified")
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> VerifyHandover(int conversationId, string targetStatus = "Verified")
         {
-            var user = GetCurrentUser();
+            var user = await GetCurrentUserAsync();
             if (user == null) return RedirectToAction("Index", "Home");
 
-            var conv = IskoFindStore.Conversations.FirstOrDefault(c => c.Id == conversationId);
+            var conv = await _dbContext.Conversations
+                .Include(c => c.Item)
+                .Include(c => c.Participants)
+                .Include(c => c.Claims)
+                .FirstOrDefaultAsync(c => c.ConversationId == conversationId);
+
             if (conv == null) return RedirectToAction("Index");
 
+            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            var isParticipant = conv.Participants.Any(p => p.UserId == user.Id);
+            if (!isParticipant && !isModerator)
+            {
+                TempData["ToastError"] = "You are not authorized to update this handover.";
+                return RedirectToAction("Index");
+            }
+
+            var claim = conv.Claims.OrderByDescending(c => c.CreatedAt).FirstOrDefault();
+            var isPosterOrFinder = conv.Item.UserId == user.Id || claim?.FinderId == user.Id;
+
+            if (targetStatus != "Completed" && !isPosterOrFinder && !isModerator)
+            {
+                TempData["ToastError"] = "Only the item poster, finder, or an OSAS moderator can verify the claimant's PUP ID.";
+                return RedirectToAction("Index", new { id = conv.ConversationId });
+            }
+
+            var now = DateTime.UtcNow;
             conv.IdConfirmedByPoster = true;
             conv.HandoverStatus = targetStatus == "Completed" ? "Completed" : "Verified";
-
-            var item = IskoFindStore.Items.FirstOrDefault(i => i.Id == conv.ItemId);
-            var claim = IskoFindStore.Claims.FirstOrDefault(c => c.ConversationId == conv.Id);
 
             if (claim != null)
             {
                 claim.IdVerifiedMatch = true;
                 claim.IsDisputed = false;
                 claim.Status = "Approved";
+                if (isPosterOrFinder) claim.FinderConfirmed = true;
+                if (claim.ClaimantId == user.Id || targetStatus == "Completed") claim.ClaimantConfirmed = true;
+                if (targetStatus == "Completed") claim.ResolvedAt = now;
             }
 
-            if (conv.HandoverStatus == "Completed" && item != null)
+            if (conv.HandoverStatus == "Completed")
             {
-                item.Status = "Reunited";
-                item.ModerationStatus = "Archived";
+                conv.Item.Status = "Reunited";
+                conv.Item.ModerationStatus = "Archived";
+                conv.Item.UpdatedAt = now;
             }
 
-            conv.Messages.Add(new ChatMessage
+            _dbContext.Messages.Add(new Message
             {
-                SenderId = "system",
+                ConversationId = conv.ConversationId,
+                SenderId = null,
                 IsSystemMessage = true,
-                Text = conv.HandoverStatus == "Completed"
+                MessageContent = conv.HandoverStatus == "Completed"
                     ? $"Handover marked Completed by {user.FullName}! Item status updated to Reunited."
                     : $"Official PUP ID verified as matching by {user.FullName}. Handover status: Verified.",
-                Timestamp = DateTime.UtcNow
+                SentAt = now
             });
 
+            foreach (var participant in conv.Participants.Where(p => p.UserId != user.Id))
+            {
+                participant.HasUnread = true;
+
+                _dbContext.Notifications.Add(new Notification
+                {
+                    UserId = participant.UserId,
+                    Type = "Handover",
+                    Title = conv.HandoverStatus == "Completed" ? "Item Reunited" : "PUP ID Verified",
+                    Message = $"{user.FullName} updated handover status for '{conv.Item.Title}' to {conv.HandoverStatus}.",
+                    ReferenceType = "Conversation",
+                    ReferenceId = conv.ConversationId,
+                    IsRead = false,
+                    CreatedAt = now
+                });
+            }
+
+            await _dbContext.SaveChangesAsync();
             TempData["ToastSuccess"] = $"Handover status updated to {conv.HandoverStatus}!";
-            return RedirectToAction("Index", new { id = conv.Id });
+            return RedirectToAction("Index", new { id = conv.ConversationId });
         }
 
         [HttpPost]
-        public IActionResult FlagDispute(string conversationId, string reason = "ID mismatch or disputed ownership")
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> FlagDispute(int conversationId, string reason = "ID mismatch or disputed ownership")
         {
-            var user = GetCurrentUser();
+            var user = await GetCurrentUserAsync();
             if (user == null) return RedirectToAction("Index", "Home");
 
-            var conv = IskoFindStore.Conversations.FirstOrDefault(c => c.Id == conversationId);
+            var conv = await _dbContext.Conversations
+                .Include(c => c.Participants)
+                .Include(c => c.Claims)
+                .FirstOrDefaultAsync(c => c.ConversationId == conversationId);
+
             if (conv == null) return RedirectToAction("Index");
 
+            var isModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
+            if (!conv.Participants.Any(p => p.UserId == user.Id) && !isModerator)
+            {
+                TempData["ToastError"] = "You are not authorized to escalate this thread.";
+                return RedirectToAction("Index");
+            }
+
+            var cleanReason = string.IsNullOrWhiteSpace(reason)
+                ? "ID mismatch or disputed ownership"
+                : reason.Trim();
+
+            var now = DateTime.UtcNow;
             conv.IsDisputed = true;
-            var claim = IskoFindStore.Claims.FirstOrDefault(c => c.ConversationId == conv.Id);
+
+            var claim = conv.Claims.OrderByDescending(c => c.CreatedAt).FirstOrDefault();
             if (claim != null)
             {
                 claim.IsDisputed = true;
-                claim.DisputeReason = reason;
+                claim.DisputeReason = cleanReason;
                 claim.Status = "Disputed";
             }
 
-            conv.Messages.Add(new ChatMessage
+            _dbContext.Messages.Add(new Message
             {
-                SenderId = "system",
+                ConversationId = conv.ConversationId,
+                SenderId = null,
                 IsSystemMessage = true,
-                Text = $"⚠️ Claim escalated to OSAS Moderator Audit by {user.FullName}: {reason}",
-                Timestamp = DateTime.UtcNow
+                MessageContent = $"⚠️ Claim escalated to OSAS Moderator Audit by {user.FullName}: {cleanReason}",
+                SentAt = now
             });
 
+            foreach (var participant in conv.Participants.Where(p => p.UserId != user.Id))
+            {
+                participant.HasUnread = true;
+            }
+
+            await _dbContext.SaveChangesAsync();
             TempData["ToastSuccess"] = "Claim escalated to Admin Moderation Audit.";
-            return RedirectToAction("Index", new { id = conv.Id });
+            return RedirectToAction("Index", new { id = conv.ConversationId });
+        }
+
+        private async Task<string> SaveProofImageAsync(IFormFile file)
+        {
+            var webRoot = string.IsNullOrWhiteSpace(_environment.WebRootPath)
+                ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+                : _environment.WebRootPath;
+
+            var uploadDir = Path.Combine(webRoot, "uploads", "claims");
+            Directory.CreateDirectory(uploadDir);
+
+            var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+            var fileName = $"{Guid.NewGuid():N}{ext}";
+            var fullPath = Path.Combine(uploadDir, fileName);
+
+            await using var stream = new FileStream(fullPath, FileMode.Create);
+            await file.CopyToAsync(stream);
+
+            return $"/uploads/claims/{fileName}";
         }
     }
 }

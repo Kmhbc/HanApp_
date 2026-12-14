@@ -1,9 +1,14 @@
-@using IskoFind.Models
-@using IskoFind.Services
+@using IskoFind.Data
+@using IskoFind.Models.Entities
+@inject ApplicationDbContext DbContext
 @{
-    var navUser = ViewData["NavUser"] as StudentUser;
+    var navUser = ViewData["NavUser"] as ApplicationUser;
     var activeNav = (ViewData["ActiveNav"] as string) ?? "feed";
-    var unreadCount = navUser != null ? IskoFindStore.GetUnreadCount(navUser.Id) : 0;
+    var isAdmin = (ViewData["IsAdmin"] as bool?) ?? (User.IsInRole("Admin") || User.IsInRole("admin"));
+    var unreadCount = (ViewData["UnreadCount"] as int?)
+        ?? (navUser != null
+            ? DbContext.ConversationParticipants.Count(p => p.UserId == navUser.Id && p.HasUnread)
+            : 0);
 }
 
 @if (navUser != null)
@@ -76,7 +81,7 @@
                         Favorites
                     </a>
 
-                    @if (navUser.Role == "admin")
+                    @if (isAdmin)
                     {
                         <a asp-controller="Admin"
                            asp-action="Index"
@@ -99,7 +104,7 @@
 
     <!-- Mobile Bottom Navigation Bar -->
     <nav class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#860205] text-white border-t-2 border-[#e9bf1d]/60 shadow-2xl" aria-label="Mobile Navigation">
-        <div class="grid @(navUser.Role == "admin" ? "grid-cols-6" : "grid-cols-5") text-[10px] font-bold">
+        <div class="grid @(isAdmin ? "grid-cols-6" : "grid-cols-5") text-[10px] font-bold">
             <a asp-controller="Home" asp-action="Index" class="flex flex-col items-center py-2 @(activeNav == "feed" ? "text-[#e9bf1d]" : "text-white/85")">
                 <i data-lucide="layout-grid" class="w-4 h-4 mb-0.5"></i>
                 <span>Feed</span>
@@ -124,7 +129,7 @@
                 <i data-lucide="user" class="w-4 h-4 mb-0.5"></i>
                 <span>Profile</span>
             </a>
-            @if (navUser.Role == "admin")
+            @if (isAdmin)
             {
                 <a asp-controller="Admin" asp-action="Index" class="flex flex-col items-center py-2 @(activeNav == "admin" ? "text-[#e9bf1d]" : "text-white/85")">
                     <i data-lucide="shield-check" class="w-4 h-4 mb-0.5"></i>
@@ -135,7 +140,7 @@
     </nav>
 
     <script>
-        (function () {
+        (function() {
             const btn = document.getElementById('hanapp-menu-btn');
             const menu = document.getElementById('hanapp-nav-dropdown');
             if (!btn || !menu) return;
@@ -145,18 +150,18 @@
                 btn.setAttribute('aria-expanded', open ? 'true' : 'false');
             }
 
-            btn.addEventListener('click', function (e) {
+            btn.addEventListener('click', function(e) {
                 e.stopPropagation();
                 setOpen(menu.classList.contains('hidden'));
             });
 
-            document.addEventListener('click', function (e) {
+            document.addEventListener('click', function(e) {
                 if (!menu.classList.contains('hidden') && !menu.contains(e.target) && !btn.contains(e.target)) {
                     setOpen(false);
                 }
             });
 
-            document.addEventListener('keydown', function (e) {
+            document.addEventListener('keydown', function(e) {
                 if (e.key === 'Escape') setOpen(false);
             });
         })();

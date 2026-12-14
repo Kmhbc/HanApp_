@@ -1,13 +1,15 @@
 @model IskoFind.Models.MessagesViewModel
-@using IskoFind.Services
+@using IskoFind.Models.Entities
 @{
     ViewData["Title"] = "Messages & Handover Inbox";
     var user = Model.CurrentUser;
     ViewData["NavUser"] = user;
     ViewData["ActiveNav"] = "messages";
     var active = Model.ActiveConversation;
-    var activeItem = Model.ActiveItem;
-    var claimant = Model.ClaimantUser ?? user;
+    var activeItem = Model.ActiveItem ?? active?.Item;
+    var activeItemImage = activeItem?.Images?.OrderBy(img => img.ImageId).FirstOrDefault()?.ImagePath;
+    var activeClaim = active?.Claims?.OrderByDescending(c => c.ClaimId).FirstOrDefault();
+    var claimant = Model.ClaimantUser ?? activeClaim?.Claimant ?? user;
 }
 
 <div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-8">
@@ -43,12 +45,13 @@
                     {
                         @foreach (var conv in Model.Conversations)
                         {
-                            var convItem = IskoFindStore.Items.FirstOrDefault(i => i.Id == conv.ItemId);
-                            var otherId = conv.Participants.FirstOrDefault(p => p != user.Id);
-                            var other = IskoFindStore.Users.FirstOrDefault(u => u.Id == otherId);
-                            var isSelected = active?.Id == conv.Id;
-                            var isUnread = conv.UnreadByUserIds.Contains(user.Id);
-                            var lastMsg = conv.Messages.LastOrDefault();
+                            var convItem = conv.Item;
+                            var otherParticipant = conv.Participants.FirstOrDefault(p => p.UserId != user.Id);
+                            var other = otherParticipant?.User;
+                            var currentParticipant = conv.Participants.FirstOrDefault(p => p.UserId == user.Id);
+                            var isSelected = active?.ConversationId == conv.ConversationId;
+                            var isUnread = currentParticipant?.HasUnread ?? false;
+                            var lastMsg = conv.Messages.OrderBy(m => m.MessageId).LastOrDefault();
 
                             var statusPill = conv.HandoverStatus switch
                             {
@@ -57,7 +60,7 @@
                                 _ => "bg-[#DEC29B] text-[#4D2612]"
                             };
 
-                            <a asp-controller="Messages" asp-action="Index" asp-route-id="@conv.Id"
+                            <a asp-controller="Messages" asp-action="Index" asp-route-id="@conv.ConversationId"
                                class="block p-4 transition-colors @(isSelected ? "bg-[#E5B84B]/25 border-l-4 border-[#7A0000]" : "hover:bg-[#FFFBF0]")">
                                 <div class="flex items-start justify-between gap-2">
                                     <span class="font-display text-xs sm:text-sm font-bold text-[#7A0000] line-clamp-1">
@@ -78,7 +81,7 @@
                                 </div>
                                 @if (lastMsg != null)
                                 {
-                                    <p class="text-[11px] text-[#4D2612]/75 mt-1 line-clamp-1">@lastMsg.Text</p>
+                                    <p class="text-[11px] text-[#4D2612]/75 mt-1 line-clamp-1">@lastMsg.MessageContent</p>
                                 }
                             </a>
                         }
@@ -117,10 +120,10 @@
                     <!-- Pinned Polaroid Item Banner + Quick Action Triggers -->
                     <div class="p-4 bg-[#FAF5E8] border-b-2 border-dashed border-[#7A0000]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div class="flex items-center gap-3">
-                            @if (!string.IsNullOrEmpty(activeItem?.Image))
+                            @if (!string.IsNullOrEmpty(activeItemImage))
                             {
                                 <div class="bg-white p-1 pb-2 rounded-sm border border-[#DEC29B] shadow-sm shrink-0">
-                                    <img src="@activeItem.Image" alt="@activeItem.Title" class="w-11 h-11 object-contain bg-[#FAF5E8]/40" />
+                                    <img src="@activeItemImage" alt="@activeItem!.Title" class="w-11 h-11 object-contain bg-[#FAF5E8]/40" />
                                 </div>
                             }
                             <div>
@@ -145,7 +148,7 @@
                             @if (active.HandoverStatus != "Completed")
                             {
                                 <form asp-controller="Messages" asp-action="VerifyHandover" method="post" class="inline">
-                                    <input type="hidden" name="conversationId" value="@active.Id" />
+                                    <input type="hidden" name="conversationId" value="@active.ConversationId" />
                                     <input type="hidden" name="targetStatus" value="Completed" />
                                     <button type="submit" class="px-3.5 py-1.5 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-[#FAF5E8] text-xs font-bold cursor-pointer">
                                         ✓ Mark Completed
@@ -154,7 +157,7 @@
                             }
 
                             <form asp-controller="Messages" asp-action="FlagDispute" method="post" class="inline">
-                                <input type="hidden" name="conversationId" value="@active.Id" />
+                                <input type="hidden" name="conversationId" value="@active.ConversationId" />
                                 <button type="submit" class="px-3 py-1.5 rounded-full border-[1.5px] border-[#7A0000]/60 text-[#7A0000] hover:bg-[#DEC29B]/40 text-xs font-bold cursor-pointer">
                                     ⚠️ Dispute
                                 </button>
@@ -164,13 +167,13 @@
 
                     <!-- Messages Scroll Area -->
                     <div class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3.5 bg-[#FAF5E8]/55 max-h-[430px]">
-                        @foreach (var msg in active.Messages)
+                        @foreach (var msg in active.Messages.OrderBy(m => m.MessageId))
                         {
                             if (msg.IsSystemMessage)
                             {
                                 <div class="flex justify-center">
                                     <div class="max-w-lg px-4 py-2 rounded-xl bg-[#FBE59B]/85 border border-[#7A0000]/30 text-[11px] font-semibold text-[#4D2612] text-center shadow-sm">
-                                        @msg.Text
+                                        @msg.MessageContent
                                     </div>
                                 </div>
                             }
@@ -178,19 +181,19 @@
                             {
                                 <div class="flex justify-end">
                                     <div class="max-w-[78%] rounded-2xl rounded-tr-sm bg-[#7A0000] text-[#FAF5E8] px-4 py-2.5 shadow-sm border border-[#5C0000]">
-                                        <p class="text-xs sm:text-sm leading-relaxed">@msg.Text</p>
-                                        <span class="font-stats block text-[9px] text-[#E5B84B]/85 mt-1 text-right">@msg.Timestamp.ToLocalTime().ToString("MMM dd, h:mm tt")</span>
+                                        <p class="text-xs sm:text-sm leading-relaxed">@msg.MessageContent</p>
+                                        <span class="font-stats block text-[9px] text-[#E5B84B]/85 mt-1 text-right">@msg.SentAt.ToLocalTime().ToString("MMM dd, h:mm tt")</span>
                                     </div>
                                 </div>
                             }
                             else
                             {
-                                var sender = IskoFindStore.Users.FirstOrDefault(u => u.Id == msg.SenderId);
+                                var sender = msg.Sender ?? active.Participants.FirstOrDefault(p => p.UserId == msg.SenderId)?.User;
                                 <div class="flex justify-start">
                                     <div class="max-w-[78%] rounded-2xl rounded-tl-sm bg-white border-[1.5px] border-[#DEC29B] text-[#252525] px-4 py-2.5 shadow-sm">
                                         <span class="font-stats block text-[10px] font-bold uppercase tracking-wide text-[#7A0000] mb-0.5">@(sender?.FullName ?? "PUP Iskolar")</span>
-                                        <p class="text-xs sm:text-sm leading-relaxed">@msg.Text</p>
-                                        <span class="font-stats block text-[9px] text-[#4D2612]/60 mt-1">@msg.Timestamp.ToLocalTime().ToString("MMM dd, h:mm tt")</span>
+                                        <p class="text-xs sm:text-sm leading-relaxed">@msg.MessageContent</p>
+                                        <span class="font-stats block text-[9px] text-[#4D2612]/60 mt-1">@msg.SentAt.ToLocalTime().ToString("MMM dd, h:mm tt")</span>
                                     </div>
                                 </div>
                             }
@@ -200,7 +203,7 @@
                     <!-- Message Input Form (Rounded-Pill Input + Button) -->
                     <form asp-controller="Messages" asp-action="Send" method="post"
                           class="p-3 sm:p-4 border-t-2 border-dashed border-[#DEC29B] bg-[#FAF5E8] flex items-center gap-2">
-                        <input type="hidden" name="conversationId" value="@active.Id" />
+                        <input type="hidden" name="conversationId" value="@active.ConversationId" />
                         <input type="text" name="text" required placeholder="Type your message to coordinate handover..."
                                class="hanapp-pill-input flex-1 min-w-0 min-h-[44px] px-4 py-2 text-xs sm:text-sm font-medium" />
                         <button type="submit"
@@ -216,6 +219,10 @@
 
 @if (active != null)
 {
+    var submittedName = activeClaim?.SubmittedPupIdName;
+    var submittedNumber = activeClaim?.SubmittedPupIdNumber;
+    var submittedPhoto = activeClaim?.ProofImagePath;
+
     <!-- IN-CHAT WORKFLOW MODAL: Official PUP ID Verification -->
     <div id="id-verify-modal" class="hidden fixed inset-0 bg-black/65 z-50 flex items-center justify-center p-4" onclick="if (event.target === this) this.classList.add('hidden')">
         <div class="bg-[#FAF5E8] border-2 border-[#7A0000] rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
@@ -250,14 +257,14 @@
                             Presented ID for Handover
                         </span>
                         <div class="text-xs space-y-1 text-[#4D2612]">
-                            <p><strong>ID Name:</strong> @(string.IsNullOrWhiteSpace(active.SubmittedPupIdName) ? "Not yet submitted" : active.SubmittedPupIdName)</p>
-                            <p><strong>ID Number:</strong> <span class="font-stats">@(string.IsNullOrWhiteSpace(active.SubmittedPupIdNumber) ? "Not yet submitted" : active.SubmittedPupIdNumber)</span></p>
+                            <p><strong>ID Name:</strong> @(string.IsNullOrWhiteSpace(submittedName) ? "Not yet submitted" : submittedName)</p>
+                            <p><strong>ID Number:</strong> <span class="font-stats">@(string.IsNullOrWhiteSpace(submittedNumber) ? "Not yet submitted" : submittedNumber)</span></p>
                             <p><strong>Status:</strong> <strong class="font-stats text-[#7A0000]">@active.HandoverStatus</strong></p>
                         </div>
-                        @if (!string.IsNullOrEmpty(active.SubmittedPupIdPhoto))
+                        @if (!string.IsNullOrEmpty(submittedPhoto))
                         {
                             <div class="hanapp-polaroid mt-2">
-                                <img src="@active.SubmittedPupIdPhoto" alt="Submitted PUP ID" class="max-h-28 w-full object-contain rounded-sm bg-[#FAF5E8]/40" />
+                                <img src="@submittedPhoto" alt="Submitted PUP ID" class="max-h-28 w-full object-contain rounded-sm bg-[#FAF5E8]/40" />
                             </div>
                         }
                     </div>
@@ -266,13 +273,13 @@
                 <!-- Upload / Confirm Official PUP ID Form -->
                 <form asp-controller="Messages" asp-action="SubmitIdVerification" method="post" enctype="multipart/form-data"
                       class="bg-white rounded-xl border-[1.5px] border-[#DEC29B] p-4 space-y-3 shadow-sm">
-                    <input type="hidden" name="conversationId" value="@active.Id" />
+                    <input type="hidden" name="conversationId" value="@active.ConversationId" />
                     <h3 class="font-stats text-xs font-bold uppercase tracking-wider text-[#7A0000]">Present / Update Official PUP ID</h3>
                     <div class="grid sm:grid-cols-2 gap-3">
-                        <input type="text" name="submittedPupIdName" value="@(string.IsNullOrWhiteSpace(active.SubmittedPupIdName) ? user.FullName : active.SubmittedPupIdName)"
+                        <input type="text" name="submittedPupIdName" value="@(string.IsNullOrWhiteSpace(submittedName) ? user.FullName : submittedName)"
                                required placeholder="Full Name on PUP ID"
                                class="hanapp-pill-input px-4 py-2 text-xs font-medium" />
-                        <input type="text" name="submittedPupIdNumber" value="@(string.IsNullOrWhiteSpace(active.SubmittedPupIdNumber) ? user.StudentNumber : active.SubmittedPupIdNumber)"
+                        <input type="text" name="submittedPupIdNumber" value="@(string.IsNullOrWhiteSpace(submittedNumber) ? user.StudentNumber : submittedNumber)"
                                required placeholder="PUP Student No. (e.g. 2023-04812-MN-0)"
                                class="hanapp-pill-input font-stats px-4 py-2 text-xs font-medium" />
                     </div>
@@ -289,14 +296,14 @@
             <!-- Verify & Complete Footer -->
             <div class="px-6 py-4 bg-[#FFFBF0] border-t-2 border-dashed border-[#DEC29B] flex flex-wrap items-center justify-end gap-2">
                 <form asp-controller="Messages" asp-action="VerifyHandover" method="post" class="inline">
-                    <input type="hidden" name="conversationId" value="@active.Id" />
+                    <input type="hidden" name="conversationId" value="@active.ConversationId" />
                     <input type="hidden" name="targetStatus" value="Verified" />
                     <button type="submit" class="px-4 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold cursor-pointer">
                         ✓ Confirm ID Match (Verified)
                     </button>
                 </form>
                 <form asp-controller="Messages" asp-action="VerifyHandover" method="post" class="inline">
-                    <input type="hidden" name="conversationId" value="@active.Id" />
+                    <input type="hidden" name="conversationId" value="@active.ConversationId" />
                     <input type="hidden" name="targetStatus" value="Completed" />
                     <button type="submit" class="px-4 py-2 rounded-full bg-[#E5B84B] hover:bg-[#f5c718] text-[#1D120C] border-[1.5px] border-[#7A0000] text-xs font-bold cursor-pointer">
                         ✓ Complete Handover (Reunited)

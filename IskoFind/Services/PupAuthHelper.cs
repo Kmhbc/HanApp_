@@ -1,13 +1,16 @@
 using System.Globalization;
 using System.Security.Claims;
-using IskoFind.Models;
+using IskoFind.Data;
+using IskoFind.Models.Entities;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace IskoFind.Services
 {
     /// <summary>
-    /// Shared claim-extraction, PUP domain validation, Azure AD configuration guard,
-    /// and session/cookie principal helpers for the no-database IskoFind/Hanapp prototype.
+    /// Shared claim-extraction, PUP institutional domain validation, Microsoft Entra ID
+    /// persistent user provisioning, and cookie/session principal helpers.
     /// </summary>
     public static class PupAuthHelper
     {
@@ -15,16 +18,31 @@ namespace IskoFind.Services
         public const string PupStudentDomain = "@iskolarngbayan.pup.edu.ph";
         public const string PlaceholderClientId = "00000000-0000-0000-0000-000000000000";
 
+        public const string RoleStudent = "Student";
+        public const string RoleAdmin = "Admin";
+
         private static readonly string[] EmailClaimTypes =
         {
             "preferred_username",
             "upn",
             "email",
-            ClaimTypes.Email,
+            System.Security.Claims.ClaimTypes.Email,
             "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress",
-            ClaimTypes.Upn,
+            System.Security.Claims.ClaimTypes.Upn,
             "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn",
             "unique_name"
+        };
+
+        private static readonly string[] ObjectIdClaimTypes =
+        {
+            "oid",
+            "http://schemas.microsoft.com/identity/claims/objectidentifier"
+        };
+
+        private static readonly string[] TenantIdClaimTypes =
+        {
+            "tid",
+            "http://schemas.microsoft.com/identity/claims/tenantid"
         };
 
         public static bool IsAzureAdConfigured(IConfiguration configuration)
@@ -48,7 +66,7 @@ namespace IskoFind.Services
                 }
             }
 
-            var nameValue = principal.FindFirst(ClaimTypes.Name)?.Value?.Trim();
+            var nameValue = principal.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value?.Trim();
             if (!string.IsNullOrWhiteSpace(nameValue) && nameValue.Contains('@'))
             {
                 return nameValue;
@@ -57,10 +75,42 @@ namespace IskoFind.Services
             return null;
         }
 
+        public static string? ExtractEntraObjectId(ClaimsPrincipal? principal)
+        {
+            if (principal == null) return null;
+
+            foreach (var claimType in ObjectIdClaimTypes)
+            {
+                var value = principal.FindFirst(claimType)?.Value?.Trim();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+
+            return null;
+        }
+
+        public static string? ExtractEntraTenantId(ClaimsPrincipal? principal)
+        {
+            if (principal == null) return null;
+
+            foreach (var claimType in TenantIdClaimTypes)
+            {
+                var value = principal.FindFirst(claimType)?.Value?.Trim();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+
+            return null;
+        }
+
         public static string ExtractDisplayName(ClaimsPrincipal? principal, string email)
         {
             var rawName = principal?.FindFirst("name")?.Value?.Trim()
-                          ?? principal?.FindFirst(ClaimTypes.Name)?.Value?.Trim()
+                          ?? principal?.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value?.Trim()
                           ?? principal?.FindFirst("given_name")?.Value?.Trim();
 
             if (!string.IsNullOrWhiteSpace(rawName) && !rawName.Contains('@'))
@@ -85,93 +135,262 @@ namespace IskoFind.Services
                    && trimmed.EndsWith(PupStudentDomain, StringComparison.OrdinalIgnoreCase);
         }
 
-        public static StudentUser FindOrCreateInMemoryUser(string email, string? displayName = null)
+        public static string NormalizeItemType(string? rawType)
+        {
+            if (string.Equals(rawType, "missing", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(rawType, "lost", StringComparison.OrdinalIgnoreCase))
+            {
+                return "lost";
+            }
+
+            return "found";
+        }
+
+        public static async Task EnsureRolesExistAsync(RoleManager<IdentityRole> roleManager)
+        {
+            if (!await roleManager.RoleExistsAsync(RoleStudent))
+            {
+                await roleManager.CreateAsync(new IdentityRole(RoleStudent));
+            }
+
+            if (!await roleManager.RoleExistsAsync(RoleAdmin))
+            {
+                await roleManager.CreateAsync(new IdentityRole(RoleAdmin));
+            }
+        }
+
+        public static async Task<ApplicationUser?> FindOrCreateEntraUserAsync(
+            ApplicationDbContext dbContext,
+            UserManager<ApplicationUser> userManager,
+            RoleManager<IdentityRole> roleManager,
+            string email,
+            string? displayName = null,
+            string? entraObjectId = null,
+            string? entraTenantId = null)
         {
             var normalizedEmail = email.Trim();
-            var existing = IskoFindStore.Users.FirstOrDefault(u =>
-                u.Email.Equals(normalizedEmail, StringComparison.OrdinalIgnoreCase));
+            var normalizedOid = string.IsNullOrWhiteSpace(entraObjectId) ? null : entraObjectId.Trim();
+            var normalizedTid = string.IsNullOrWhiteSpace(entraTenantId) ? null : entraTenantId.Trim();
+
+            ApplicationUser? existing = null;
+
+            if (!string.IsNullOrEmpty(normalizedOid))
+            {
+                existing = await dbContext.Users
+                    .FirstOrDefaultAsync(u => u.EntraObjectId == normalizedOid);
+            }
+
+            existing ??= await userManager.FindByEmailAsync(normalizedEmail);
 
             if (existing != null)
             {
+                var updated = false;
+
+                if (!string.IsNullOrEmpty(normalizedOid) && string.IsNullOrEmpty(existing.EntraObjectId))
+                {
+                    existing.EntraObjectId = normalizedOid;
+                    updated = true;
+                }
+
+                if (!string.IsNullOrEmpty(normalizedTid) && existing.EntraTenantId != normalizedTid)
+                {
+                    existing.EntraTenantId = normalizedTid;
+                    updated = true;
+                }
+
+                if (!string.Equals(existing.Email, normalizedEmail, StringComparison.OrdinalIgnoreCase))
+                {
+                    existing.Email = normalizedEmail;
+                    existing.UserName = normalizedEmail;
+                    existing.NormalizedEmail = normalizedEmail.ToUpperInvariant();
+                    existing.NormalizedUserName = normalizedEmail.ToUpperInvariant();
+                    updated = true;
+                }
+
                 if (!string.IsNullOrWhiteSpace(displayName) && string.IsNullOrWhiteSpace(existing.FullName))
                 {
                     existing.FullName = displayName.Trim();
+                    updated = true;
                 }
+
+                if (!existing.EmailConfirmed)
+                {
+                    existing.EmailConfirmed = true;
+                    updated = true;
+                }
+
+                if (updated)
+                {
+                    await dbContext.SaveChangesAsync();
+                }
+
                 return existing;
             }
+
+            if (!IsValidPupStudentEmail(normalizedEmail))
+            {
+                return null;
+            }
+
+            await EnsureRolesExistAsync(roleManager);
 
             var resolvedName = string.IsNullOrWhiteSpace(displayName)
                 ? ExtractDisplayName(null, normalizedEmail)
                 : displayName.Trim();
 
-            var created = new StudentUser
+            var created = new ApplicationUser
             {
-                Id = "u_" + Guid.NewGuid().ToString("N")[..8],
-                FullName = resolvedName,
-                StudentNumber = $"2024-{Random.Shared.Next(10000, 99999)}-MN-0",
+                UserName = normalizedEmail,
                 Email = normalizedEmail,
-                Password = string.Empty,
+                EmailConfirmed = true,
+                FullName = resolvedName,
+                EntraObjectId = normalizedOid,
+                EntraTenantId = normalizedTid,
                 Campus = "PUP Sta. Mesa (Main Campus)",
-                College = "College of Computer and Information Sciences (CCIS)",
-                ProgramYear = "BS Information Technology",
-                Role = "student",
-                Verified = true,
-                Avatar = $"https://api.dicebear.com/7.x/avataaars/svg?seed={Uri.EscapeDataString(resolvedName)}"
+                College = "Polytechnic University of the Philippines",
+                ProgramYear = "PUP Iskolar",
+                AvatarUrl = $"https://api.dicebear.com/7.x/avataaars/svg?seed={Uri.EscapeDataString(resolvedName)}",
+                IsSuspended = false,
+                CreatedAt = DateTime.UtcNow
             };
 
-            IskoFindStore.Users.Add(created);
+            var createResult = await userManager.CreateAsync(created);
+            if (!createResult.Succeeded)
+            {
+                return null;
+            }
+
+            await userManager.AddToRoleAsync(created, RoleStudent);
             return created;
         }
 
-        public static ClaimsPrincipal BuildCookiePrincipal(StudentUser user)
+        public static async Task<ClaimsPrincipal> BuildCookiePrincipalAsync(
+            UserManager<ApplicationUser> userManager,
+            ApplicationUser user)
         {
-            var claims = new List<Claim>
+            var roles = await userManager.GetRolesAsync(user);
+
+            var claims = new List<System.Security.Claims.Claim>
             {
-                new(ClaimTypes.NameIdentifier, user.Id),
-                new(ClaimTypes.Name, user.FullName),
-                new(ClaimTypes.Email, user.Email),
-                new("preferred_username", user.Email),
-                new(ClaimTypes.Role, user.Role)
+                new(System.Security.Claims.ClaimTypes.NameIdentifier, user.Id),
+                new(System.Security.Claims.ClaimTypes.Name, user.FullName),
+                new(System.Security.Claims.ClaimTypes.Email, user.Email ?? string.Empty),
+                new("preferred_username", user.Email ?? string.Empty)
             };
+
+            if (!string.IsNullOrWhiteSpace(user.EntraObjectId))
+            {
+                claims.Add(new System.Security.Claims.Claim("oid", user.EntraObjectId));
+            }
+
+            foreach (var role in roles)
+            {
+                claims.Add(new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, role));
+            }
+
+            if (roles.Count == 0)
+            {
+                claims.Add(new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, RoleStudent));
+            }
 
             var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
             return new ClaimsPrincipal(identity);
         }
 
-        public static StudentUser? ResolveCurrentUser(HttpContext httpContext, ClaimsPrincipal? principal)
+        public static async Task<ApplicationUser?> ResolveCurrentUserAsync(
+            HttpContext httpContext,
+            ClaimsPrincipal? principal,
+            ApplicationDbContext dbContext,
+            UserManager<ApplicationUser> userManager,
+            RoleManager<IdentityRole> roleManager)
         {
-            var uid = httpContext.Session.GetString(SessionKeyUserId);
-            if (!string.IsNullOrEmpty(uid))
+            if (principal?.Identity?.IsAuthenticated == true)
             {
-                var sessionUser = IskoFindStore.Users.FirstOrDefault(u => u.Id == uid);
-                if (sessionUser != null)
+                var oid = ExtractEntraObjectId(principal);
+                var claimEmail = ExtractEmail(principal);
+
+                if (!string.IsNullOrWhiteSpace(oid) || !string.IsNullOrWhiteSpace(claimEmail))
                 {
-                    return sessionUser;
+                    ApplicationUser? user = null;
+
+                    if (!string.IsNullOrWhiteSpace(oid))
+                    {
+                        user = await dbContext.Users
+                            .FirstOrDefaultAsync(u => u.EntraObjectId == oid);
+                    }
+
+                    if (user == null && !string.IsNullOrWhiteSpace(claimEmail))
+                    {
+                        if (IsValidPupStudentEmail(claimEmail))
+                        {
+                            var displayName = ExtractDisplayName(principal, claimEmail);
+                            var tid = ExtractEntraTenantId(principal);
+                            user = await FindOrCreateEntraUserAsync(
+                                dbContext,
+                                userManager,
+                                roleManager,
+                                claimEmail,
+                                displayName,
+                                oid,
+                                tid);
+                        }
+                        else
+                        {
+                            user = await userManager.FindByEmailAsync(claimEmail);
+                        }
+                    }
+                    else if (user != null && !string.IsNullOrWhiteSpace(claimEmail))
+                    {
+                        var tid = ExtractEntraTenantId(principal);
+                        user = await FindOrCreateEntraUserAsync(
+                            dbContext,
+                            userManager,
+                            roleManager,
+                            claimEmail,
+                            null,
+                            oid,
+                            tid);
+                    }
+
+                    if (user != null)
+                    {
+                        if (user.IsSuspended)
+                        {
+                            httpContext.Session.Remove(SessionKeyUserId);
+                            return null;
+                        }
+
+                        httpContext.Session.SetString(SessionKeyUserId, user.Id);
+                        return user;
+                    }
+                }
+
+                var nameId = principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+                if (!string.IsNullOrWhiteSpace(nameId))
+                {
+                    var cookieUser = await dbContext.Users
+                        .FirstOrDefaultAsync(u => u.Id == nameId);
+
+                    if (cookieUser != null && !cookieUser.IsSuspended)
+                    {
+                        httpContext.Session.SetString(SessionKeyUserId, cookieUser.Id);
+                        return cookieUser;
+                    }
                 }
             }
 
-            if (principal?.Identity?.IsAuthenticated == true)
+            var sessionUserId = httpContext.Session.GetString(SessionKeyUserId);
+            if (!string.IsNullOrWhiteSpace(sessionUserId))
             {
-                var claimEmail = ExtractEmail(principal);
-                if (!string.IsNullOrWhiteSpace(claimEmail))
+                var sessionUser = await dbContext.Users
+                    .FirstOrDefaultAsync(u => u.Id == sessionUserId);
+
+                if (sessionUser != null && !sessionUser.IsSuspended)
                 {
-                    var existing = IskoFindStore.Users.FirstOrDefault(u =>
-                        u.Email.Equals(claimEmail, StringComparison.OrdinalIgnoreCase));
-
-                    if (existing != null)
-                    {
-                        httpContext.Session.SetString(SessionKeyUserId, existing.Id);
-                        return existing;
-                    }
-
-                    if (IsValidPupStudentEmail(claimEmail))
-                    {
-                        var displayName = ExtractDisplayName(principal, claimEmail);
-                        var provisioned = FindOrCreateInMemoryUser(claimEmail, displayName);
-                        httpContext.Session.SetString(SessionKeyUserId, provisioned.Id);
-                        return provisioned;
-                    }
+                    return sessionUser;
                 }
+
+                httpContext.Session.Remove(SessionKeyUserId);
             }
 
             return null;

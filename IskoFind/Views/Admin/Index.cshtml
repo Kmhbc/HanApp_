@@ -1,10 +1,12 @@
 @model IskoFind.Models.AdminDashboardViewModel
 @using IskoFind.Services
+@using IskoFind.Models.Entities
 @{
     ViewData["Title"] = "Admin Moderation Dashboard";
     var user = Model.CurrentUser;
     ViewData["NavUser"] = user;
     ViewData["ActiveNav"] = "admin";
+    ViewData["IsAdmin"] = true;
 }
 
 <div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-10">
@@ -91,11 +93,11 @@
                     <tbody class="divide-y divide-dashed divide-[#DEC29B]">
                         @foreach (var item in Model.AllItems)
                         {
-                            var poster = IskoFindStore.Users.FirstOrDefault(u => u.Id == item.UserId);
+                            var poster = item.User;
                             <tr class="hover:bg-[#FAF5E8]/80">
                                 <td class="px-4 py-3">
                                     <div class="font-display font-bold text-sm text-[#7A0000]">@item.Title</div>
-                                    <div class="font-stats text-[11px] text-[#4D2612]">@item.Category • @IskoFindStore.NormalizeType(item.Type).ToUpper()</div>
+                                    <div class="font-stats text-[11px] text-[#4D2612]">@item.Category • @PupAuthHelper.NormalizeItemType(item.ItemType).ToUpperInvariant()</div>
                                     @if (!string.IsNullOrWhiteSpace(item.FlagReason))
                                     {
                                         <div class="text-[11px] font-bold text-[#7A0000] mt-0.5">⚠️ @item.FlagReason</div>
@@ -120,25 +122,25 @@
                                 <td class="px-4 py-3 text-right">
                                     <div class="inline-flex flex-wrap justify-end gap-1.5">
                                         <form asp-action="ApprovePost" method="post" class="inline">
-                                            <input type="hidden" name="itemId" value="@item.Id" />
+                                            <input type="hidden" name="itemId" value="@item.ItemId" />
                                             <button type="submit" class="px-3 py-1 rounded-full bg-[#7A0000] text-[#FAF5E8] font-bold cursor-pointer">Approve</button>
                                         </form>
 
                                         <button type="button"
-                                                onclick="openAdminEdit('@item.Id', '@Html.Raw(item.Title.Replace("'", "\\'"))', '@Html.Raw(item.Location.Replace("'", "\\'"))', '@item.Status', '@item.ModerationStatus')"
+                                                onclick="openAdminEdit('@item.ItemId', '@Html.Raw(item.Title.Replace("'", "\\'"))', '@Html.Raw(item.Location.Replace("'", "\\'"))', '@item.Status', '@item.ModerationStatus')"
                                                 class="px-3 py-1 rounded-full bg-[#E5B84B] text-[#1D120C] border border-[#7A0000] font-bold cursor-pointer">
                                             Edit
                                         </button>
 
                                         <form asp-action="ToggleHidePost" method="post" class="inline">
-                                            <input type="hidden" name="itemId" value="@item.Id" />
+                                            <input type="hidden" name="itemId" value="@item.ItemId" />
                                             <button type="submit" class="px-3 py-1 rounded-full bg-[#DEC29B] text-[#4D2612] font-bold cursor-pointer">
                                                 @(item.IsHidden ? "Unhide" : "Hide")
                                             </button>
                                         </form>
 
                                         <form asp-action="DeletePost" method="post" class="inline" onsubmit="return confirm('Delete this post permanently?');">
-                                            <input type="hidden" name="itemId" value="@item.Id" />
+                                            <input type="hidden" name="itemId" value="@item.ItemId" />
                                             <button type="submit" class="px-3 py-1 rounded-full border border-[#7A0000] text-[#7A0000] bg-white font-bold cursor-pointer">Delete</button>
                                         </form>
                                     </div>

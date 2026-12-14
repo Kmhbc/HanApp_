@@ -1,11 +1,15 @@
 @model IskoFind.Models.CreatePostViewModel
+@using IskoFind.Models
 @using IskoFind.Services
 @{
     ViewData["Title"] = "Create Lost or Found Report";
     var user = Model.CurrentUser!;
     ViewData["NavUser"] = user;
     ViewData["ActiveNav"] = "create";
-    var isFound = IskoFindStore.NormalizeType(Model.Item.Type) == "found";
+    var isFound = PupAuthHelper.NormalizeItemType(Model.Item.ItemType) == "found";
+    var locations = (Model.CampusLocations != null && Model.CampusLocations.Count > 0)
+        ? Model.CampusLocations
+        : IskoFindConstants.DefaultPupLocations.ToList();
 }
 
 <div class="min-h-screen bg-[#FAF5E8] flex flex-col pb-20 md:pb-10">
@@ -59,7 +63,7 @@
                 <!-- 1. Post Type Selector -->
                 <div>
                     <label class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-2">1. Report Type *</label>
-                    <input type="hidden" id="post-type-input" name="Item.Type" value="@(isFound ? "found" : "lost")" />
+                    <input type="hidden" id="post-type-input" name="Item.ItemType" value="@(isFound ? "found" : "lost")" />
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                         <button type="button" id="btn-type-lost" onclick="setPostType('lost')"
                                 class="min-h-[44px] py-2.5 px-4 rounded-full border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer @(!isFound ? "bg-[#E5B84B] border-[#7A0000] text-[#1D120C] shadow" : "bg-white border-[#DEC29B] text-[#4D2612] hover:border-[#7A0000]")">
@@ -83,7 +87,7 @@
                             <input id="photo-file-input" type="file" name="photoFile" accept="image/*" class="hidden" onchange="previewPhoto(this)" />
                             <div id="upload-placeholder" class="border-2 border-dashed border-[#7A0000]/45 rounded-sm bg-[#FAF5E8] py-8 px-4 space-y-1.5">
                                 <p class="font-display text-base font-bold text-[#7A0000]">Pin a photo here</p>
-                                <p class="text-xs font-medium text-[#4D2612]">Drag &amp; drop an image, or click to browse</p>
+                                <p class="text-xs font-medium text-[#4D2612]">Drag & drop an image, or click to browse</p>
                                 <p class="font-stats text-[10px] font-semibold text-[#7A0000]/80 uppercase tracking-wider">PNG • JPG • WEBP</p>
                             </div>
                             <div id="upload-preview-wrap" class="hidden space-y-2 pt-2">
@@ -115,7 +119,7 @@
                         <select id="Item_Category" name="Item.Category" required
                                 class="hanapp-pill-input w-full px-4 py-2.5 text-sm font-medium">
                             <option value="">-- Select Category --</option>
-                            @foreach (var cat in IskoFindStore.Categories)
+                            @foreach (var cat in IskoFindConstants.Categories)
                             {
                                 <option value="@cat" selected="@(Model.Item.Category == cat)">@cat</option>
                             }
@@ -127,7 +131,7 @@
                         <select id="Item_Location" name="Item.Location" required
                                 class="hanapp-pill-input w-full px-4 py-2.5 text-sm font-medium">
                             <option value="">-- Select PUP Building / Area --</option>
-                            @foreach (var loc in IskoFindStore.PupLocations)
+                            @foreach (var loc in locations)
                             {
                                 <option value="@loc" selected="@(Model.Item.Location == loc)">@loc</option>
                             }
@@ -135,14 +139,14 @@
                     </div>
 
                     <div class="min-w-0">
-                        <label for="Item_Date" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Date *</label>
-                        <input id="Item_Date" type="date" name="Item.Date" value="@Model.Item.Date" required
+                        <label for="Date" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Date *</label>
+                        <input id="Date" type="date" name="Date" value="@Model.Date" required
                                class="hanapp-pill-input font-stats w-full min-w-0 px-4 py-2.5 text-sm font-medium" />
                     </div>
 
                     <div class="min-w-0">
-                        <label for="Item_Time" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Time *</label>
-                        <input id="Item_Time" type="time" name="Item.Time" value="@Model.Item.Time" required
+                        <label for="Time" class="font-stats block text-[11px] font-bold uppercase tracking-[0.08em] text-[#7A0000] mb-1">Time *</label>
+                        <input id="Time" type="time" name="Time" value="@Model.Time" required
                                class="hanapp-pill-input font-stats w-full min-w-0 px-4 py-2.5 text-sm font-medium" />
                     </div>
 

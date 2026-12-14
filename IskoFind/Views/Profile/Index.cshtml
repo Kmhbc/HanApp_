@@ -1,13 +1,20 @@
 @model IskoFind.Models.ProfileViewModel
-@using IskoFind.Services
 @{
     ViewData["Title"] = "My Iskolar Profile";
     var user = Model.CurrentUser;
+    var isAdmin = User.IsInRole("Admin") || User.IsInRole("admin");
+    var initials = string.Concat(
+        (user.FullName ?? "PU")
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Take(2)
+            .Select(part => char.ToUpperInvariant(part[0]))
+    );
+
     ViewData["NavUser"] = user;
     ViewData["ActiveNav"] = "profile";
     ViewData["CardUser"] = user;
     ViewData["ReturnUrl"] = Url.Action("Index", "Profile");
-    ViewData["DetailItems"] = Model.ActivePosts.Concat(Model.ResolvedHandovers).DistinctBy(i => i.Id).ToList();
+    ViewData["DetailItems"] = Model.ActivePosts.Concat(Model.ResolvedHandovers).DistinctBy(i => i.ItemId).ToList();
     ViewData["DetailUserId"] = user.Id;
 }
 
@@ -33,17 +40,18 @@
 
                 <div class="p-6 flex-1 flex flex-col justify-between">
                     <div class="flex flex-col sm:flex-row sm:items-center gap-4">
-                        <!-- Pinned Polaroid Avatar -->
-                        <div class="hanapp-polaroid relative w-24 h-28 shrink-0 self-start rounded-sm">
+                        <!-- Pinned Polaroid Monogram Badge -->
+                        <div class="hanapp-polaroid relative w-24 h-28 shrink-0 self-start rounded-sm flex items-center justify-center">
                             <span class="hanapp-pushpin-sm absolute -top-1.5 left-1/2 -translate-x-1/2 z-10" aria-hidden="true"></span>
-                            <img src="@user.Avatar" alt="@user.FullName"
-                                 class="w-full h-full object-cover bg-[#FAF5E8] rounded-sm" />
+                            <div class="w-full h-full bg-[#7A0000] text-[#E5B84B] rounded-sm flex items-center justify-center font-display text-2xl font-extrabold tracking-wider">
+                                @initials
+                            </div>
                         </div>
 
                         <div class="space-y-1 flex-1">
                             <div class="flex flex-wrap items-center gap-2">
                                 <h1 class="font-display text-2xl font-bold tracking-tight text-[#7A0000]">@user.FullName</h1>
-                                @if (user.Role == "admin")
+                                @if (isAdmin)
                                 {
                                     <span class="font-stats px-2.5 py-0.5 rounded-full bg-[#7A0000] text-[#E5B84B] text-[10px] font-bold uppercase tracking-wider">
                                         Moderator
@@ -68,8 +76,8 @@
                         <!-- Prototype Role Switcher to test Admin Moderation views -->
                         <form asp-controller="Profile" asp-action="ToggleModeratorRole" method="post">
                             <button type="submit"
-                                    class="px-4 py-1.5 rounded-full border-[1.5px] border-[#7A0000] text-xs font-bold transition-colors cursor-pointer @(user.Role == "admin" ? "bg-[#7A0000] text-white" : "bg-white text-[#7A0000] hover:bg-[#E5B84B]/35")">
-                                @(user.Role == "admin" ? "Switch to Student View" : "Enable Moderator View")
+                                    class="px-4 py-1.5 rounded-full border-[1.5px] border-[#7A0000] text-xs font-bold transition-colors cursor-pointer @(isAdmin ? "bg-[#7A0000] text-white" : "bg-white text-[#7A0000] hover:bg-[#E5B84B]/35")">
+                                @(isAdmin ? "Switch to Student View" : "Enable Moderator View")
                             </button>
                         </form>
                     </div>
@@ -165,7 +173,7 @@
                         <div class="divide-y divide-dashed divide-[#DEC29B]">
                             @foreach (var claim in Model.ClaimHistory)
                             {
-                                var item = IskoFindStore.Items.FirstOrDefault(i => i.Id == claim.ItemId);
+                                var item = claim.Item;
                                 <div class="p-4 sm:p-5 bg-white/75 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                     <div>
                                         <span class="font-stats px-2.5 py-0.5 rounded-full bg-[#E5B84B] text-[#1D120C] text-[10px] font-bold uppercase tracking-wider">@claim.Status</span>
@@ -173,9 +181,9 @@
                                         <p class="text-xs text-[#4D2612] leading-relaxed">@claim.Explanation</p>
                                         <p class="font-stats text-[11px] text-[#4D2612]/75 mt-1">Submitted PUP ID: @claim.SubmittedPupIdNumber</p>
                                     </div>
-                                    @if (!string.IsNullOrEmpty(claim.ConversationId))
+                                    @if (claim.ConversationId.HasValue)
                                     {
-                                        <a asp-controller="Messages" asp-action="Index" asp-route-id="@claim.ConversationId"
+                                        <a asp-controller="Messages" asp-action="Index" asp-route-id="@claim.ConversationId.Value"
                                            class="px-5 py-2 rounded-full bg-[#7A0000] hover:bg-[#5C0000] text-white text-xs font-bold self-start sm:self-auto transition-colors">
                                             Open Chat →
                                         </a>

@@ -1,45 +1,84 @@
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Mvc;
+using IskoFind.Data;
 using IskoFind.Models;
+using IskoFind.Models.Entities;
 using IskoFind.Services;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace IskoFind.Controllers
 {
     public class ProfileController : Controller
     {
-        private StudentUser? GetCurrentUser() => PupAuthHelper.ResolveCurrentUser(HttpContext, User);
+        private readonly ApplicationDbContext _dbContext;
+        private readonly UserManager<ApplicationUser> _userManager;
+        private readonly RoleManager<IdentityRole> _roleManager;
+
+        public ProfileController(
+            ApplicationDbContext dbContext,
+            UserManager<ApplicationUser> userManager,
+            RoleManager<IdentityRole> roleManager)
+        {
+            _dbContext = dbContext;
+            _userManager = userManager;
+            _roleManager = roleManager;
+        }
+
+        private Task<ApplicationUser?> GetCurrentUserAsync() =>
+            PupAuthHelper.ResolveCurrentUserAsync(
+                HttpContext,
+                User,
+                _dbContext,
+                _userManager,
+                _roleManager);
 
         [HttpGet]
-        public IActionResult Index(string tab = "posts")
+        public async Task<IActionResult> Index(string tab = "posts")
         {
-            var user = GetCurrentUser();
+            var user = await GetCurrentUserAsync();
             if (user == null)
             {
                 TempData["ToastError"] = "Please sign in with your PUP email to view your Profile.";
                 return RedirectToAction("Index", "Home");
             }
 
-            var myPosts = IskoFindStore.Items
+            var myPosts = await _dbContext.Items
+                .AsNoTracking()
+                .Include(i => i.Images)
                 .Where(i => i.UserId == user.Id)
                 .OrderByDescending(i => i.CreatedAt)
-                .ToList();
+                .ToListAsync();
 
             var activePosts = myPosts
                 .Where(i => i.Status != "Reunited" && i.Status != "Successfully Returned")
                 .ToList();
 
-            var resolvedHandovers = IskoFindStore.Items
+            var resolvedHandovers = await _dbContext.Items
+                .AsNoTracking()
+                .Include(i => i.Images)
                 .Where(i => (i.UserId == user.Id ||
-                             IskoFindStore.Claims.Any(c => c.ItemId == i.Id && c.ClaimantId == user.Id)) &&
+                             i.Claims.Any(c => c.ClaimantId == user.Id && c.Status == "Approved")) &&
                             (i.Status == "Reunited" || i.Status == "Successfully Returned"))
                 .OrderByDescending(i => i.CreatedAt)
-                .ToList();
+                .ToListAsync();
 
-            var claimHistory = IskoFindStore.Claims
+            var claimHistory = await _dbContext.Claims
+                .AsNoTracking()
+                .Include(c => c.Item)
+                .Include(c => c.Claimant)
+                .Include(c => c.Finder)
                 .Where(c => c.ClaimantId == user.Id || c.FinderId == user.Id)
                 .OrderByDescending(c => c.CreatedAt)
-                .ToList();
+                .ToListAsync();
+
+            var warnings = await _dbContext.UserWarnings
+                .AsNoTracking()
+                .Where(w => w.UserId == user.Id)
+                .OrderByDescending(w => w.CreatedAt)
+                .ToListAsync();
+
+            var unreadCount = await _dbContext.ConversationParticipants
+                .CountAsync(cp => cp.UserId == user.Id && cp.HasUnread);
 
             var vm = new ProfileViewModel
             {
@@ -47,33 +86,15 @@ namespace IskoFind.Controllers
                 ActivePosts = activePosts,
                 ClaimHistory = claimHistory,
                 ResolvedHandovers = resolvedHandovers,
-                TotalClaimedItems = IskoFindStore.Claims.Count(c => c.ClaimantId == user.Id),
-                TotalFoundItems = myPosts.Count(i => IskoFindStore.NormalizeType(i.Type) == "found"),
+                UserWarnings = warnings,
+                TotalClaimedItems = claimHistory.Count(c => c.ClaimantId == user.Id),
+                TotalFoundItems = myPosts.Count(i => PupAuthHelper.NormalizeItemType(i.ItemType) == "found"),
                 ActiveSubTab = tab,
-                UnreadMessagesCount = IskoFindStore.GetUnreadCount(user.Id)
+                UnreadMessagesCount = unreadCount,
+                IsModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin)
             };
 
             return View(vm);
-        }
-
-        /// <summary>
-        /// Prototype convenience toggle allowing evaluation of Student vs. Moderator/Admin views.
-        /// </summary>
-        [HttpPost]
-        public async Task<IActionResult> ToggleModeratorRole()
-        {
-            var user = GetCurrentUser();
-            if (user == null) return RedirectToAction("Index", "Home");
-
-            user.Role = user.Role == "admin" ? "student" : "admin";
-            var principal = PupAuthHelper.BuildCookiePrincipal(user);
-            await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal);
-
-            TempData["ToastSuccess"] = user.Role == "admin"
-                ? "Moderator Mode enabled! You can now access the Admin dashboard."
-                : "Switched back to Student view.";
-
-            return RedirectToAction("Index");
         }
     }
 }
