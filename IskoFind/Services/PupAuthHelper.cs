@@ -188,6 +188,14 @@ namespace IskoFind.Services
 
                 if (!string.IsNullOrEmpty(normalizedOid) && string.IsNullOrEmpty(existing.EntraObjectId))
                 {
+                    // Prevent pre-hijacking: if an unverified local password account existed before Entra ID sign-in,
+                    // clear its unverified local password and rotate the security stamp.
+                    if (!existing.EmailConfirmed && !string.IsNullOrEmpty(existing.PasswordHash))
+                    {
+                        existing.PasswordHash = null;
+                        existing.SecurityStamp = Guid.NewGuid().ToString();
+                    }
+
                     existing.EntraObjectId = normalizedOid;
                     updated = true;
                 }
@@ -304,95 +312,72 @@ namespace IskoFind.Services
             UserManager<ApplicationUser> userManager,
             RoleManager<IdentityRole> roleManager)
         {
-            if (principal?.Identity?.IsAuthenticated == true)
+            if (principal?.Identity?.IsAuthenticated != true)
             {
-                var oid = ExtractEntraObjectId(principal);
-                var claimEmail = ExtractEmail(principal);
-
-                if (!string.IsNullOrWhiteSpace(oid) || !string.IsNullOrWhiteSpace(claimEmail))
-                {
-                    ApplicationUser? user = null;
-
-                    if (!string.IsNullOrWhiteSpace(oid))
-                    {
-                        user = await dbContext.Users
-                            .FirstOrDefaultAsync(u => u.EntraObjectId == oid);
-                    }
-
-                    if (user == null && !string.IsNullOrWhiteSpace(claimEmail))
-                    {
-                        if (IsValidPupStudentEmail(claimEmail))
-                        {
-                            var displayName = ExtractDisplayName(principal, claimEmail);
-                            var tid = ExtractEntraTenantId(principal);
-                            user = await FindOrCreateEntraUserAsync(
-                                dbContext,
-                                userManager,
-                                roleManager,
-                                claimEmail,
-                                displayName,
-                                oid,
-                                tid);
-                        }
-                        else
-                        {
-                            user = await userManager.FindByEmailAsync(claimEmail);
-                        }
-                    }
-                    else if (user != null && !string.IsNullOrWhiteSpace(claimEmail))
-                    {
-                        var tid = ExtractEntraTenantId(principal);
-                        user = await FindOrCreateEntraUserAsync(
-                            dbContext,
-                            userManager,
-                            roleManager,
-                            claimEmail,
-                            null,
-                            oid,
-                            tid);
-                    }
-
-                    if (user != null)
-                    {
-                        if (user.IsSuspended)
-                        {
-                            httpContext.Session.Remove(SessionKeyUserId);
-                            return null;
-                        }
-
-                        httpContext.Session.SetString(SessionKeyUserId, user.Id);
-                        return user;
-                    }
-                }
-
-                var nameId = principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-                if (!string.IsNullOrWhiteSpace(nameId))
-                {
-                    var cookieUser = await dbContext.Users
-                        .FirstOrDefaultAsync(u => u.Id == nameId);
-
-                    if (cookieUser != null && !cookieUser.IsSuspended)
-                    {
-                        httpContext.Session.SetString(SessionKeyUserId, cookieUser.Id);
-                        return cookieUser;
-                    }
-                }
-            }
-
-            var sessionUserId = httpContext.Session.GetString(SessionKeyUserId);
-            if (!string.IsNullOrWhiteSpace(sessionUserId))
-            {
-                var sessionUser = await dbContext.Users
-                    .FirstOrDefaultAsync(u => u.Id == sessionUserId);
-
-                if (sessionUser != null && !sessionUser.IsSuspended)
-                {
-                    return sessionUser;
-                }
-
                 httpContext.Session.Remove(SessionKeyUserId);
+                return null;
             }
 
+            var nameId = principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            if (!string.IsNullOrWhiteSpace(nameId))
+            {
+                var cookieUser = await dbContext.Users
+                    .FirstOrDefaultAsync(u => u.Id == nameId);
+
+                if (cookieUser != null)
+                {
+                    if (cookieUser.IsSuspended)
+                    {
+                        httpContext.Session.Remove(SessionKeyUserId);
+                        return null;
+                    }
+
+                    httpContext.Session.SetString(SessionKeyUserId, cookieUser.Id);
+                    return cookieUser;
+                }
+            }
+
+            var oid = ExtractEntraObjectId(principal);
+            var claimEmail = ExtractEmail(principal);
+
+            if (!string.IsNullOrWhiteSpace(oid) || !string.IsNullOrWhiteSpace(claimEmail))
+            {
+                ApplicationUser? user = null;
+
+                if (!string.IsNullOrWhiteSpace(oid))
+                {
+                    user = await dbContext.Users
+                        .FirstOrDefaultAsync(u => u.EntraObjectId == oid);
+                }
+
+                if (user == null && !string.IsNullOrWhiteSpace(claimEmail) && IsValidPupStudentEmail(claimEmail))
+                {
+                    var displayName = ExtractDisplayName(principal, claimEmail);
+                    var tid = ExtractEntraTenantId(principal);
+                    user = await FindOrCreateEntraUserAsync(
+                        dbContext,
+                        userManager,
+                        roleManager,
+                        claimEmail,
+                        displayName,
+                        oid,
+                        tid);
+                }
+
+                if (user != null)
+                {
+                    if (user.IsSuspended)
+                    {
+                        httpContext.Session.Remove(SessionKeyUserId);
+                        return null;
+                    }
+
+                    httpContext.Session.SetString(SessionKeyUserId, user.Id);
+                    return user;
+                }
+            }
+
+            httpContext.Session.Remove(SessionKeyUserId);
             return null;
         }
     }

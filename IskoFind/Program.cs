@@ -8,7 +8,9 @@ using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
 using SecurityClaim = System.Security.Claims.Claim;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -20,6 +22,10 @@ builder.Services.AddSession(options =>
     options.IdleTimeout = TimeSpan.FromHours(2);
     options.Cookie.HttpOnly = true;
     options.Cookie.IsEssential = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
 });
 
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
@@ -56,6 +62,10 @@ builder.Services.AddAuthentication(options =>
     options.AccessDeniedPath = "/Account/AccessDenied";
     options.Cookie.HttpOnly = true;
     options.Cookie.IsEssential = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
     options.ExpireTimeSpan = TimeSpan.FromHours(2);
     options.SlidingExpiration = true;
 
@@ -64,16 +74,20 @@ builder.Services.AddAuthentication(options =>
         OnValidatePrincipal = async context =>
         {
             var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (string.IsNullOrWhiteSpace(userId)) return;
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                context.RejectPrincipal();
+                return;
+            }
 
             var dbContext = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
-            var isSuspended = await dbContext.Users
+            var userState = await dbContext.Users
                 .AsNoTracking()
                 .Where(u => u.Id == userId)
-                .Select(u => (bool?)u.IsSuspended)
+                .Select(u => new { u.IsSuspended })
                 .FirstOrDefaultAsync();
 
-            if (isSuspended == true)
+            if (userState == null || userState.IsSuspended)
             {
                 context.RejectPrincipal();
                 context.HttpContext.Session.Remove(PupAuthHelper.SessionKeyUserId);
@@ -107,10 +121,46 @@ builder.Services.AddAuthentication(options =>
     options.Scope.Add("profile");
     options.Scope.Add("email");
 
+    var allowedTenants = azureAd.GetSection("AllowedTenantIds").Get<string[]>()
+        ?.Where(t => !string.IsNullOrWhiteSpace(t))
+        .Select(t => t.Trim())
+        .ToHashSet(StringComparer.OrdinalIgnoreCase)
+        ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
     options.TokenValidationParameters.NameClaimType = "name";
     options.TokenValidationParameters.RoleClaimType = ClaimTypes.Role;
-    options.TokenValidationParameters.ValidateIssuer = !tenantId.Equals("common", StringComparison.OrdinalIgnoreCase)
-                                                      && !tenantId.Equals("organizations", StringComparison.OrdinalIgnoreCase);
+    options.TokenValidationParameters.ValidateIssuer = true;
+    if (tenantId.Equals("common", StringComparison.OrdinalIgnoreCase) ||
+        tenantId.Equals("organizations", StringComparison.OrdinalIgnoreCase))
+    {
+        options.TokenValidationParameters.IssuerValidator = (issuer, securityToken, validationParameters) =>
+        {
+            string? tid = securityToken switch
+            {
+                JsonWebToken jwt when jwt.TryGetPayloadValue<string>("tid", out var t) => t,
+                System.IdentityModel.Tokens.Jwt.JwtSecurityToken jwtSec => jwtSec.Claims.FirstOrDefault(c => c.Type == "tid")?.Value,
+                _ => null
+            };
+
+            if (string.IsNullOrWhiteSpace(tid) || !Guid.TryParse(tid, out _))
+            {
+                throw new SecurityTokenInvalidIssuerException("Token is missing a valid Entra tenant identifier (tid).");
+            }
+
+            if (allowedTenants.Count > 0 && !allowedTenants.Contains(tid))
+            {
+                throw new SecurityTokenInvalidIssuerException("Token tenant is not in the configured AllowedTenantIds list.");
+            }
+
+            var expectedIssuer = $"{instance}/{tid}/v2.0";
+            if (!string.Equals(issuer?.TrimEnd('/'), expectedIssuer.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SecurityTokenInvalidIssuerException($"Token issuer '{issuer}' does not match expected Entra tenant issuer.");
+            }
+
+            return issuer!;
+        };
+    }
 
     options.Events = new OpenIdConnectEvents
     {
@@ -123,6 +173,21 @@ builder.Services.AddAuthentication(options =>
             var tempDataFactory = services
                 .GetRequiredService<ITempDataDictionaryFactory>();
 
+            var entraTenantId = PupAuthHelper.ExtractEntraTenantId(context.Principal);
+            if (string.IsNullOrWhiteSpace(entraTenantId) ||
+                (!tenantId.Equals("common", StringComparison.OrdinalIgnoreCase) &&
+                 !tenantId.Equals("organizations", StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(entraTenantId, tenantId, StringComparison.OrdinalIgnoreCase)) ||
+                (allowedTenants.Count > 0 && !allowedTenants.Contains(entraTenantId)))
+            {
+                logger.LogWarning("Rejected Microsoft sign-in for unauthorized Entra tenant: {TenantId}", entraTenantId ?? "(none)");
+                var tempData = tempDataFactory.GetTempData(context.HttpContext);
+                tempData["ToastError"] = "Access denied: Your Microsoft Entra tenant is not authorized.";
+                tempData.Save();
+                context.Fail("Unauthorized Entra tenant.");
+                return;
+            }
+
             var email = PupAuthHelper.ExtractEmail(context.Principal);
             if (!PupAuthHelper.IsValidPupStudentEmail(email))
             {
@@ -130,7 +195,7 @@ builder.Services.AddAuthentication(options =>
                 logger.LogWarning("Rejected Microsoft sign-in for non-PUP email: {Email}", rejectedEmail);
 
                 var tempData = tempDataFactory.GetTempData(context.HttpContext);
-                tempData["ToastError"] = $"Access denied: '{rejectedEmail}' is not a valid @iskolarngbayan.pup.edu.ph account.";
+                tempData["ToastError"] = "Access denied: Only official @iskolarngbayan.pup.edu.ph accounts are allowed.";
                 tempData.Save();
 
                 context.Fail("Only @iskolarngbayan.pup.edu.ph accounts are allowed.");
@@ -143,7 +208,6 @@ builder.Services.AddAuthentication(options =>
 
             var displayName = PupAuthHelper.ExtractDisplayName(context.Principal, email!);
             var entraObjectId = PupAuthHelper.ExtractEntraObjectId(context.Principal);
-            var entraTenantId = PupAuthHelper.ExtractEntraTenantId(context.Principal);
 
             var user = await PupAuthHelper.FindOrCreateEntraUserAsync(
                 dbContext,
@@ -225,7 +289,7 @@ builder.Services.AddAuthentication(options =>
 
             logger.LogError(context.Exception, "Microsoft OpenID Connect authentication failed.");
             var tempData = tempDataFactory.GetTempData(context.HttpContext);
-            tempData["ToastError"] = $"Microsoft sign-in failed: {context.Exception.Message}";
+            tempData["ToastError"] = "Microsoft sign-in failed. Please try again or use your PUP account.";
             tempData.Save();
 
             context.HandleResponse();
@@ -246,7 +310,7 @@ builder.Services.AddAuthentication(options =>
             var tempData = tempDataFactory.GetTempData(context.HttpContext);
             if (tempData["ToastError"] == null)
             {
-                tempData["ToastError"] = reason;
+                tempData["ToastError"] = "Microsoft sign-in could not be completed. Please try again.";
                 tempData.Save();
             }
 
@@ -270,6 +334,17 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+// Block direct anonymous static access to legacy student ID proof uploads.
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/uploads/claims", StringComparison.OrdinalIgnoreCase))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+
+    await next();
+});
 app.UseStaticFiles();
 app.UseRouting();
 

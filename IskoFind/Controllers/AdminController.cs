@@ -229,32 +229,26 @@ namespace IskoFind.Controllers
                 "Active", "Pending Verification", "Flagged", "Archived"
             };
 
-            if (!allowedStatuses.Contains(status?.Trim(), StringComparer.OrdinalIgnoreCase) ||
-                !allowedModerationStatuses.Contains(moderationStatus?.Trim(), StringComparer.OrdinalIgnoreCase))
+            var normalizedStatus = status?.Trim() ?? string.Empty;
+            var normalizedModerationStatus = moderationStatus?.Trim() ?? string.Empty;
+
+            if (!allowedStatuses.Contains(normalizedStatus, StringComparer.OrdinalIgnoreCase) ||
+                !allowedModerationStatuses.Contains(normalizedModerationStatus, StringComparer.OrdinalIgnoreCase))
             {
                 TempData["ToastError"] = "The selected listing or moderation status is invalid.";
                 return RedirectToAction(nameof(Details), new { itemId });
             }
 
+            string? validatedExt = null;
             if (photoFile != null && photoFile.Length > 0)
             {
-                var extension = Path.GetExtension(photoFile.FileName).ToLowerInvariant();
-                var allowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                var (isValid, errorMsg, ext) = await FileUploadHelper.ValidateImageAsync(photoFile);
+                if (!isValid)
                 {
-                    ".jpg", ".jpeg", ".png", ".webp", ".gif"
-                };
-
-                if (!allowedExtensions.Contains(extension))
-                {
-                    TempData["ToastError"] = "Only JPG, PNG, WEBP, or GIF images are allowed.";
+                    TempData["ToastError"] = errorMsg ?? "Invalid replacement image.";
                     return RedirectToAction(nameof(Details), new { itemId });
                 }
-
-                if (photoFile.Length > 5 * 1024 * 1024)
-                {
-                    TempData["ToastError"] = "The replacement image must not exceed 5 MB.";
-                    return RedirectToAction(nameof(Details), new { itemId });
-                }
+                validatedExt = ext;
             }
 
             var oldImagePaths = new List<string>();
@@ -273,9 +267,9 @@ namespace IskoFind.Controllers
                     _dbContext.RemoveRange(item.Images);
                 }
 
-                if (photoFile != null && photoFile.Length > 0)
+                if (photoFile != null && photoFile.Length > 0 && !string.IsNullOrEmpty(validatedExt))
                 {
-                    newImagePath = await SaveModerationImageAsync(photoFile);
+                    newImagePath = await FileUploadHelper.SavePublicItemImageAsync(_environment, photoFile, validatedExt);
                     uploadedImagePath = newImagePath;
 
                     if (!removePhoto)
@@ -328,8 +322,8 @@ namespace IskoFind.Controllers
                 item.CurrentCustody = currentCustody?.Trim();
                 item.SecretDetail = secretDetail?.Trim();
                 item.BlurSensitive = blurSensitive;
-                item.Status = status.Trim();
-                item.ModerationStatus = moderationStatus.Trim();
+                item.Status = normalizedStatus;
+                item.ModerationStatus = normalizedModerationStatus;
                 item.IsHidden = string.Equals(item.ModerationStatus, "Archived", StringComparison.OrdinalIgnoreCase);
                 item.UpdatedAt = DateTime.UtcNow;
 
@@ -339,7 +333,7 @@ namespace IskoFind.Controllers
                 // Delete old files only after the database update succeeds.
                 foreach (var oldPath in oldImagePaths.Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    DeleteUploadedImage(oldPath);
+                    FileUploadHelper.DeleteStoredFile(_environment, oldPath);
                 }
 
                 TempData["ToastSuccess"] = $"Updated '{item.Title}'.";
@@ -349,7 +343,7 @@ namespace IskoFind.Controllers
                 // If saving failed after a new upload, clean up the unreferenced file.
                 if (!string.IsNullOrWhiteSpace(uploadedImagePath))
                 {
-                    DeleteUploadedImage(uploadedImagePath);
+                    FileUploadHelper.DeleteStoredFile(_environment, uploadedImagePath);
                 }
 
                 throw;
@@ -412,7 +406,7 @@ namespace IskoFind.Controllers
 
                 foreach (var imagePath in imagePaths)
                 {
-                    DeleteUploadedImage(imagePath);
+                    FileUploadHelper.DeleteStoredFile(_environment, imagePath);
                 }
 
                 TempData["ToastSuccess"] = $"Deleted post '{title}'.";
@@ -477,6 +471,14 @@ namespace IskoFind.Controllers
             var admin = await GetCurrentAdminAsync();
             if (admin == null) return RedirectToAction("Index", "Home");
 
+            var isApprove = string.Equals(decision, "Approve", StringComparison.OrdinalIgnoreCase);
+            var isReject = string.Equals(decision, "Reject", StringComparison.OrdinalIgnoreCase);
+            if (!isApprove && !isReject)
+            {
+                TempData["ToastError"] = "Invalid moderation decision.";
+                return RedirectToAction("Audit");
+            }
+
             var claim = await _dbContext.Claims
                 .Include(c => c.Item)
                 .Include(c => c.Conversation)
@@ -484,8 +486,23 @@ namespace IskoFind.Controllers
 
             if (claim != null)
             {
-                if (string.Equals(decision, "Approve", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(claim.Conversation?.HandoverStatus, "Completed", StringComparison.OrdinalIgnoreCase))
                 {
+                    TempData["ToastError"] = "A completed handover cannot be re-resolved.";
+                    return RedirectToAction("Audit");
+                }
+
+                if (isApprove)
+                {
+                    if (string.IsNullOrWhiteSpace(claim.SubmittedPupIdNumber) ||
+                        string.IsNullOrWhiteSpace(claim.SubmittedPupIdName))
+                    {
+                        TempData["ToastError"] = "Cannot approve claim: PUP Student ID details have not been submitted.";
+                        return RedirectToAction("Audit");
+                    }
+
+                    await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+
                     claim.Status = "Approved";
                     claim.IdVerifiedMatch = true;
                     claim.IsDisputed = false;
@@ -494,6 +511,7 @@ namespace IskoFind.Controllers
                     if (claim.Conversation != null)
                     {
                         claim.Conversation.HandoverStatus = "Verified";
+                        claim.Conversation.IdConfirmedByPoster = true;
                         claim.Conversation.IsDisputed = false;
 
                         _dbContext.Messages.Add(new Message
@@ -525,11 +543,15 @@ namespace IskoFind.Controllers
                     });
 
                     await _dbContext.SaveChangesAsync();
+                    await transaction.CommitAsync();
                     TempData["ToastSuccess"] = "Claim verified & approved!";
                 }
                 else
                 {
+                    await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+
                     claim.Status = "Rejected";
+                    claim.IdVerifiedMatch = false;
                     claim.IsDisputed = false;
                     claim.ResolvedAt = DateTime.UtcNow;
 
@@ -567,6 +589,7 @@ namespace IskoFind.Controllers
                     });
 
                     await _dbContext.SaveChangesAsync();
+                    await transaction.CommitAsync();
                     TempData["ToastSuccess"] = "Claim rejected and item reopened.";
                 }
             }
@@ -587,6 +610,8 @@ namespace IskoFind.Controllers
                 var msg = string.IsNullOrWhiteSpace(warningMessage)
                     ? "Official OSAS Warning: Please adhere to Hanapp verification & handover guidelines."
                     : warningMessage.Trim();
+                if (msg.Length > 1000) msg = msg[..1000];
+                var notifMsg = msg.Length > 500 ? msg[..500] : msg;
 
                 _dbContext.UserWarnings.Add(new UserWarning
                 {
@@ -601,7 +626,7 @@ namespace IskoFind.Controllers
                     UserId = target.Id,
                     Type = "Warning",
                     Title = "Official OSAS Warning",
-                    Message = msg,
+                    Message = notifMsg,
                     IsRead = false,
                     CreatedAt = DateTime.UtcNow
                 });
@@ -633,57 +658,6 @@ namespace IskoFind.Controllers
             }
 
             return RedirectToAction("Audit");
-        }
-
-        private async Task<string> SaveModerationImageAsync(IFormFile file)
-        {
-            var webRoot = string.IsNullOrWhiteSpace(_environment.WebRootPath)
-                ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
-                : _environment.WebRootPath;
-
-            var uploadDirectory = Path.Combine(webRoot, "uploads", "items");
-            Directory.CreateDirectory(uploadDirectory);
-
-            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
-            var fileName = $"{Guid.NewGuid():N}{extension}";
-            var fullPath = Path.Combine(uploadDirectory, fileName);
-
-            await using (var stream = new FileStream(fullPath, FileMode.CreateNew))
-            {
-                await file.CopyToAsync(stream);
-            }
-
-            return $"/uploads/items/{fileName}";
-        }
-
-        private void DeleteUploadedImage(string? imagePath)
-        {
-            if (string.IsNullOrWhiteSpace(imagePath) ||
-                !imagePath.StartsWith("/uploads/", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            var webRoot = string.IsNullOrWhiteSpace(_environment.WebRootPath)
-                ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
-                : _environment.WebRootPath;
-
-            var uploadsRoot = Path.GetFullPath(Path.Combine(webRoot, "uploads"))
-                + Path.DirectorySeparatorChar;
-            var diskPath = Path.GetFullPath(Path.Combine(
-                webRoot,
-                imagePath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)));
-
-            // Only delete files contained inside wwwroot/uploads.
-            if (!diskPath.StartsWith(uploadsRoot, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            if (System.IO.File.Exists(diskPath))
-            {
-                System.IO.File.Delete(diskPath);
-            }
         }
     }
 }
