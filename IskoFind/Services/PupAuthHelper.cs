@@ -172,58 +172,61 @@ namespace IskoFind.Services
             var normalizedOid = string.IsNullOrWhiteSpace(entraObjectId) ? null : entraObjectId.Trim();
             var normalizedTid = string.IsNullOrWhiteSpace(entraTenantId) ? null : entraTenantId.Trim();
 
-            ApplicationUser? existing = null;
-
-            if (!string.IsNullOrEmpty(normalizedOid))
+            if (string.IsNullOrEmpty(normalizedOid) || !IsValidPupStudentEmail(normalizedEmail))
             {
-                existing = await dbContext.Users
-                    .FirstOrDefaultAsync(u => u.EntraObjectId == normalizedOid);
+                return null;
             }
 
-            existing ??= await userManager.FindByEmailAsync(normalizedEmail);
+            var existingByOid = await dbContext.Users
+                .FirstOrDefaultAsync(u => u.EntraObjectId == normalizedOid);
 
-            if (existing != null)
+            if (existingByOid != null)
             {
+                if (existingByOid.IsSuspended)
+                {
+                    return null;
+                }
+
+                if (!string.IsNullOrEmpty(existingByOid.EntraTenantId) &&
+                    !string.IsNullOrEmpty(normalizedTid) &&
+                    !string.Equals(existingByOid.EntraTenantId, normalizedTid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
                 var updated = false;
 
-                if (!string.IsNullOrEmpty(normalizedOid) && string.IsNullOrEmpty(existing.EntraObjectId))
+                if (string.IsNullOrEmpty(existingByOid.EntraTenantId) && !string.IsNullOrEmpty(normalizedTid))
                 {
-                    // Prevent pre-hijacking: if an unverified local password account existed before Entra ID sign-in,
-                    // clear its unverified local password and rotate the security stamp.
-                    if (!existing.EmailConfirmed && !string.IsNullOrEmpty(existing.PasswordHash))
+                    existingByOid.EntraTenantId = normalizedTid;
+                    updated = true;
+                }
+
+                if (!string.Equals(existingByOid.Email, normalizedEmail, StringComparison.OrdinalIgnoreCase))
+                {
+                    var emailOwner = await userManager.FindByEmailAsync(normalizedEmail);
+                    if (emailOwner != null && emailOwner.Id != existingByOid.Id)
                     {
-                        existing.PasswordHash = null;
-                        existing.SecurityStamp = Guid.NewGuid().ToString();
+                        return null;
                     }
 
-                    existing.EntraObjectId = normalizedOid;
+                    existingByOid.Email = normalizedEmail;
+                    existingByOid.UserName = normalizedEmail;
+                    existingByOid.NormalizedEmail = normalizedEmail.ToUpperInvariant();
+                    existingByOid.NormalizedUserName = normalizedEmail.ToUpperInvariant();
+                    existingByOid.SecurityStamp = Guid.NewGuid().ToString();
                     updated = true;
                 }
 
-                if (!string.IsNullOrEmpty(normalizedTid) && existing.EntraTenantId != normalizedTid)
+                if (!string.IsNullOrWhiteSpace(displayName) && string.IsNullOrWhiteSpace(existingByOid.FullName))
                 {
-                    existing.EntraTenantId = normalizedTid;
+                    existingByOid.FullName = displayName.Trim();
                     updated = true;
                 }
 
-                if (!string.Equals(existing.Email, normalizedEmail, StringComparison.OrdinalIgnoreCase))
+                if (!existingByOid.EmailConfirmed)
                 {
-                    existing.Email = normalizedEmail;
-                    existing.UserName = normalizedEmail;
-                    existing.NormalizedEmail = normalizedEmail.ToUpperInvariant();
-                    existing.NormalizedUserName = normalizedEmail.ToUpperInvariant();
-                    updated = true;
-                }
-
-                if (!string.IsNullOrWhiteSpace(displayName) && string.IsNullOrWhiteSpace(existing.FullName))
-                {
-                    existing.FullName = displayName.Trim();
-                    updated = true;
-                }
-
-                if (!existing.EmailConfirmed)
-                {
-                    existing.EmailConfirmed = true;
+                    existingByOid.EmailConfirmed = true;
                     updated = true;
                 }
 
@@ -232,7 +235,57 @@ namespace IskoFind.Services
                     await dbContext.SaveChangesAsync();
                 }
 
-                return existing;
+                return existingByOid;
+            }
+
+            var existingByEmail = await userManager.FindByEmailAsync(normalizedEmail);
+            if (existingByEmail != null)
+            {
+                if (existingByEmail.IsSuspended)
+                {
+                    return null;
+                }
+
+                // Never link an external identity if the account is already bound to a different Entra object ID or tenant.
+                if (!string.IsNullOrEmpty(existingByEmail.EntraObjectId) &&
+                    !string.Equals(existingByEmail.EntraObjectId, normalizedOid, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                if (!string.IsNullOrEmpty(existingByEmail.EntraTenantId) &&
+                    !string.IsNullOrEmpty(normalizedTid) &&
+                    !string.Equals(existingByEmail.EntraTenantId, normalizedTid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                // Do not auto-link an external Entra token to an existing verified local password account solely by email.
+                if (existingByEmail.EmailConfirmed && !string.IsNullOrEmpty(existingByEmail.PasswordHash))
+                {
+                    return null;
+                }
+
+                // Unverified local account pre-registration: clear the unverified local password and bind Entra identity.
+                if (!existingByEmail.EmailConfirmed && !string.IsNullOrEmpty(existingByEmail.PasswordHash))
+                {
+                    existingByEmail.PasswordHash = null;
+                }
+
+                existingByEmail.EntraObjectId = normalizedOid;
+                if (!string.IsNullOrEmpty(normalizedTid))
+                {
+                    existingByEmail.EntraTenantId = normalizedTid;
+                }
+                existingByEmail.EmailConfirmed = true;
+                existingByEmail.SecurityStamp = Guid.NewGuid().ToString();
+                if (!string.IsNullOrWhiteSpace(displayName) && string.IsNullOrWhiteSpace(existingByEmail.FullName))
+                {
+                    existingByEmail.FullName = displayName.Trim();
+                }
+
+                await dbContext.SaveChangesAsync();
+                return existingByEmail;
             }
 
             if (!IsValidPupStudentEmail(normalizedEmail))
@@ -289,6 +342,11 @@ namespace IskoFind.Services
             if (!string.IsNullOrWhiteSpace(user.EntraObjectId))
             {
                 claims.Add(new System.Security.Claims.Claim("oid", user.EntraObjectId));
+            }
+
+            if (!string.IsNullOrWhiteSpace(user.SecurityStamp))
+            {
+                claims.Add(new System.Security.Claims.Claim("AspNet.Identity.SecurityStamp", user.SecurityStamp));
             }
 
             foreach (var role in roles)

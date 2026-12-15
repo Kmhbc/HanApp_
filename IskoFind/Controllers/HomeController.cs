@@ -135,6 +135,25 @@ namespace IskoFind.Controllers
                 .OrderByDescending(i => i.CreatedAt)
                 .ToListAsync();
 
+            var visibleItemsBase = _dbContext.Items
+                .AsNoTracking()
+                .Where(i => !i.IsHidden);
+
+            var totalVisibleItemsCount = await visibleItemsBase.CountAsync();
+            var lostItemsCount = await visibleItemsBase
+                .CountAsync(i => i.ItemType == "lost" || i.ItemType == "missing");
+            var foundItemsCount = await visibleItemsBase
+                .CountAsync(i => i.ItemType != "lost" && i.ItemType != "missing");
+            var reunitedItemsCount = await visibleItemsBase
+                .CountAsync(i => i.Status == "Reunited" || i.Status == "Successfully Returned");
+
+            var recentItems = await visibleItemsBase
+                .Include(i => i.Images)
+                .Include(i => i.User)
+                .OrderByDescending(i => i.CreatedAt)
+                .Take(12)
+                .ToListAsync();
+
             var savedItemIds = new HashSet<int>();
             var claims = new List<Claim>();
             var conversations = new List<Conversation>();
@@ -169,6 +188,7 @@ namespace IskoFind.Controllers
             {
                 CurrentUser = user,
                 Items = items,
+                RecentItems = recentItems,
                 Claims = claims,
                 Conversations = conversations,
                 SavedItemIds = savedItemIds,
@@ -178,6 +198,10 @@ namespace IskoFind.Controllers
                 CategoryFilter = category,
                 LocationFilter = location,
                 DateFilter = date,
+                ReunitedItemsCount = reunitedItemsCount,
+                FoundItemsCount = foundItemsCount,
+                LostItemsCount = lostItemsCount,
+                TotalVisibleItemsCount = totalVisibleItemsCount,
                 UnreadMessagesCount = await GetUnreadCountAsync(user?.Id),
                 AzureAdConfigured = PupAuthHelper.IsAzureAdConfigured(_configuration),
                 IsModerator = isModerator

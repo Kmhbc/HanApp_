@@ -84,10 +84,14 @@ builder.Services.AddAuthentication(options =>
             var userState = await dbContext.Users
                 .AsNoTracking()
                 .Where(u => u.Id == userId)
-                .Select(u => new { u.IsSuspended })
+                .Select(u => new { u.IsSuspended, u.SecurityStamp })
                 .FirstOrDefaultAsync();
 
-            if (userState == null || userState.IsSuspended)
+            var cookieStamp = context.Principal?.FindFirstValue("AspNet.Identity.SecurityStamp");
+            var stampMismatch = !string.IsNullOrWhiteSpace(userState?.SecurityStamp) &&
+                                !string.Equals(cookieStamp, userState.SecurityStamp, StringComparison.Ordinal);
+
+            if (userState == null || userState.IsSuspended || stampMismatch)
             {
                 context.RejectPrincipal();
                 context.HttpContext.Session.Remove(PupAuthHelper.SessionKeyUserId);
@@ -260,6 +264,12 @@ builder.Services.AddAuthentication(options =>
 
                 if (!string.IsNullOrWhiteSpace(user.EntraObjectId) && !identity.HasClaim(c => c.Type == "oid"))
                     identity.AddClaim(new SecurityClaim("oid", user.EntraObjectId));
+
+                if (!string.IsNullOrWhiteSpace(user.SecurityStamp) &&
+                    !identity.HasClaim(c => c.Type == "AspNet.Identity.SecurityStamp"))
+                {
+                    identity.AddClaim(new SecurityClaim("AspNet.Identity.SecurityStamp", user.SecurityStamp));
+                }
 
                 var roles = await userManager.GetRolesAsync(user);
                 foreach (var role in roles)

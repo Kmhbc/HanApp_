@@ -261,8 +261,6 @@ namespace IskoFind.Controllers
                     Explanation = $"{actionWord} initiated via Hanapp direct chat.",
                     UniqueDetails = item.IdentifyingFeatures,
                     LostDateLocation = $"{item.DateOccurred:yyyy-MM-dd} at {item.Location}",
-                    SubmittedPupIdNumber = user.StudentNumber,
-                    SubmittedPupIdName = user.FullName,
                     Status = "Pending",
                     CreatedAt = now
                 });
@@ -470,7 +468,7 @@ namespace IskoFind.Controllers
                     ConversationId = conv.ConversationId,
                     SenderId = null,
                     IsSystemMessage = true,
-                    MessageContent = $"{user.FullName} submitted PUP ID details ({cleanIdName} • {cleanIdNumber}) for verification.",
+                    MessageContent = $"{user.FullName} submitted official PUP ID verification details for review.",
                     SentAt = now
                 });
 

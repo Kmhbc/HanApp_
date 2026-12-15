@@ -1,12 +1,21 @@
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Gif;
+using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Formats.Webp;
+
 namespace IskoFind.Services;
 
 /// <summary>
-/// Centralizes image upload validation (extension, MIME type, magic bytes, size limit)
-/// and safe storage/deletion for public item photos and private student ID proof images.
+/// Centralizes image upload validation (extension, MIME type, magic bytes, dimensions, pixel limits,
+/// real decoding, and metadata-stripped re-encoding) and safe storage/deletion for public item photos
+/// and private student ID proof images.
 /// </summary>
 public static class FileUploadHelper
 {
     public const long MaxUploadBytes = 5 * 1024 * 1024; // 5 MB
+    public const int MaxImageDimension = 4096;
+    public const long MaxImagePixels = 16_000_000; // 16 MP
     public const string PrivateClaimPrefix = "private:claims/";
 
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -44,14 +53,41 @@ public static class FileUploadHelper
 
         var header = new byte[12];
         int bytesRead;
-        await using (var stream = file.OpenReadStream())
+        await using (var headerStream = file.OpenReadStream())
         {
-            bytesRead = await stream.ReadAsync(header.AsMemory(0, header.Length));
+            bytesRead = await headerStream.ReadAsync(header.AsMemory(0, header.Length));
         }
 
         if (!MatchesMagicBytes(ext, header, bytesRead))
         {
             return (false, "The uploaded file content does not match a valid JPG, PNG, WEBP, or GIF image.", string.Empty);
+        }
+
+        try
+        {
+            await using var identifyStream = file.OpenReadStream();
+            var info = await Image.IdentifyAsync(identifyStream);
+            if (info == null || info.Width <= 0 || info.Height <= 0)
+            {
+                return (false, "The uploaded image dimensions could not be verified.", string.Empty);
+            }
+
+            if (info.Width > MaxImageDimension || info.Height > MaxImageDimension)
+            {
+                return (false, $"Image dimensions must not exceed {MaxImageDimension}x{MaxImageDimension} pixels.", string.Empty);
+            }
+
+            if ((long)info.Width * info.Height > MaxImagePixels)
+            {
+                return (false, $"Image resolution must not exceed {MaxImagePixels / 1_000_000} megapixels.", string.Empty);
+            }
+
+            await using var decodeStream = file.OpenReadStream();
+            using var decoded = await Image.LoadAsync(decodeStream);
+        }
+        catch (Exception)
+        {
+            return (false, "The uploaded file could not be decoded as a valid image.", string.Empty);
         }
 
         return (true, null, ext);
@@ -86,8 +122,7 @@ public static class FileUploadHelper
         var fileName = $"{Guid.NewGuid():N}{normalizedExtension}";
         var fullPath = Path.Combine(uploadDir, fileName);
 
-        await using var stream = new FileStream(fullPath, FileMode.CreateNew);
-        await file.CopyToAsync(stream);
+        await ReencodeAndSaveAsync(file, fullPath, normalizedExtension);
 
         return $"/uploads/items/{fileName}";
     }
@@ -100,10 +135,40 @@ public static class FileUploadHelper
         var fileName = $"{Guid.NewGuid():N}{normalizedExtension}";
         var fullPath = Path.Combine(privateDir, fileName);
 
-        await using var stream = new FileStream(fullPath, FileMode.CreateNew);
-        await file.CopyToAsync(stream);
+        await ReencodeAndSaveAsync(file, fullPath, normalizedExtension);
 
         return $"{PrivateClaimPrefix}{fileName}";
+    }
+
+    private static async Task ReencodeAndSaveAsync(IFormFile file, string destinationPath, string normalizedExtension)
+    {
+        await using var input = file.OpenReadStream();
+        using var image = await Image.LoadAsync(input);
+
+        // Strip metadata (EXIF/IPTC/XMP) and re-encode to a clean image file.
+        image.Metadata.ExifProfile = null;
+        image.Metadata.IptcProfile = null;
+        image.Metadata.XmpProfile = null;
+
+        await using var output = new FileStream(destinationPath, FileMode.CreateNew);
+        switch (normalizedExtension.ToLowerInvariant())
+        {
+            case ".jpg":
+            case ".jpeg":
+                await image.SaveAsJpegAsync(output, new JpegEncoder { Quality = 90 });
+                break;
+            case ".png":
+                await image.SaveAsPngAsync(output, new PngEncoder());
+                break;
+            case ".webp":
+                await image.SaveAsWebpAsync(output, new WebpEncoder { Quality = 90 });
+                break;
+            case ".gif":
+                await image.SaveAsGifAsync(output, new GifEncoder());
+                break;
+            default:
+                throw new InvalidOperationException($"Unsupported image extension '{normalizedExtension}'.");
+        }
     }
 
     public static (string? FullPath, string ContentType) ResolveClaimProofFile(IWebHostEnvironment environment, string? storedPath)
