@@ -13,13 +13,6 @@ namespace IskoFind.Controllers
 {
     public class HomeController : Controller
     {
-        private static readonly HashSet<string> AllowedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
-        {
-            ".jpg", ".jpeg", ".png", ".webp", ".gif"
-        };
-
-        private const long MaxUploadBytes = 5 * 1024 * 1024; // 5 MB
-
         private readonly ApplicationDbContext _dbContext;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly RoleManager<IdentityRole> _roleManager;
@@ -90,59 +83,75 @@ namespace IskoFind.Controllers
                 .Include(i => i.User)
                 .Where(i => !i.IsHidden);
 
-            if (user != null)
+            if (tab == "lost" || tab == "missing")
             {
-                if (tab == "lost" || tab == "missing")
-                {
-                    query = query.Where(i => i.ItemType == "lost");
-                    tab = "lost";
-                }
-                else if (tab == "found")
-                {
-                    query = query.Where(i => i.ItemType == "found");
-                }
-                else if (tab == "reunited")
-                {
-                    query = query.Where(i => i.Status == "Reunited" || i.Status == "Successfully Returned");
-                }
-                else
-                {
-                    tab = "all";
-                }
+                query = query.Where(i => i.ItemType == "lost");
+                tab = "lost";
+            }
+            else if (tab == "found")
+            {
+                query = query.Where(i => i.ItemType == "found");
+            }
+            else if (tab == "reunited")
+            {
+                query = query.Where(i => i.Status == "Reunited" || i.Status == "Successfully Returned");
+            }
+            else
+            {
+                tab = "all";
+            }
 
-                if (!string.IsNullOrWhiteSpace(search))
-                {
-                    var term = search.Trim();
-                    query = query.Where(i =>
-                        i.Title.Contains(term) ||
-                        i.Description.Contains(term) ||
-                        i.IdentifyingFeatures.Contains(term) ||
-                        i.Location.Contains(term));
-                }
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                query = query.Where(i =>
+                    i.Title.Contains(term) ||
+                    i.Description.Contains(term) ||
+                    i.IdentifyingFeatures.Contains(term) ||
+                    i.Location.Contains(term));
+            }
 
-                if (!string.IsNullOrWhiteSpace(category) && category != "all")
-                {
-                    var cat = category.Trim();
-                    query = query.Where(i => i.Category == cat);
-                }
+            if (!string.IsNullOrWhiteSpace(category) && category != "all")
+            {
+                var cat = category.Trim();
+                query = query.Where(i => i.Category == cat);
+            }
 
-                if (!string.IsNullOrWhiteSpace(location) && location != "all")
-                {
-                    var loc = location.Trim();
-                    query = query.Where(i => i.Location == loc);
-                }
+            if (!string.IsNullOrWhiteSpace(location) && location != "all")
+            {
+                var loc = location.Trim();
+                query = query.Where(i => i.Location == loc);
+            }
 
-                if (!string.IsNullOrWhiteSpace(date) &&
-                    DateTime.TryParseExact(date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
-                {
-                    var dayStart = DateTime.SpecifyKind(parsedDate.Date, DateTimeKind.Utc);
-                    var dayEnd = dayStart.AddDays(1);
-                    query = query.Where(i => i.DateOccurred >= dayStart && i.DateOccurred < dayEnd);
-                }
+            if (!string.IsNullOrWhiteSpace(date) &&
+                DateTime.TryParseExact(date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            {
+                var dayStart = DateTime.SpecifyKind(parsedDate.Date, DateTimeKind.Utc);
+                var dayEnd = dayStart.AddDays(1);
+                query = query.Where(i => i.DateOccurred >= dayStart && i.DateOccurred < dayEnd);
             }
 
             var items = await query
                 .OrderByDescending(i => i.CreatedAt)
+                .ToListAsync();
+
+            var visibleItemsBase = _dbContext.Items
+                .AsNoTracking()
+                .Where(i => !i.IsHidden);
+
+            var totalVisibleItemsCount = await visibleItemsBase.CountAsync();
+            var lostItemsCount = await visibleItemsBase
+                .CountAsync(i => i.ItemType == "lost" || i.ItemType == "missing");
+            var foundItemsCount = await visibleItemsBase
+                .CountAsync(i => i.ItemType != "lost" && i.ItemType != "missing");
+            var reunitedItemsCount = await visibleItemsBase
+                .CountAsync(i => i.Status == "Reunited" || i.Status == "Successfully Returned");
+
+            var recentItems = await visibleItemsBase
+                .Include(i => i.Images)
+                .Include(i => i.User)
+                .OrderByDescending(i => i.CreatedAt)
+                .Take(12)
                 .ToListAsync();
 
             var savedItemIds = new HashSet<int>();
@@ -179,6 +188,7 @@ namespace IskoFind.Controllers
             {
                 CurrentUser = user,
                 Items = items,
+                RecentItems = recentItems,
                 Claims = claims,
                 Conversations = conversations,
                 SavedItemIds = savedItemIds,
@@ -188,6 +198,10 @@ namespace IskoFind.Controllers
                 CategoryFilter = category,
                 LocationFilter = location,
                 DateFilter = date,
+                ReunitedItemsCount = reunitedItemsCount,
+                FoundItemsCount = foundItemsCount,
+                LostItemsCount = lostItemsCount,
+                TotalVisibleItemsCount = totalVisibleItemsCount,
                 UnreadMessagesCount = await GetUnreadCountAsync(user?.Id),
                 AzureAdConfigured = PupAuthHelper.IsAzureAdConfigured(_configuration),
                 IsModerator = isModerator
@@ -272,6 +286,14 @@ namespace IskoFind.Controllers
                 return RedirectToAction("Index");
             }
 
+            if (!user.EmailConfirmed)
+            {
+                const string msg = "Your PUP WebMail has not been verified yet. Please use 'Sign in with Microsoft' for verified institutional access.";
+                TempData["ToastError"] = msg;
+                TempData["LoginError"] = msg;
+                return RedirectToAction("Index");
+            }
+
             var principal = await PupAuthHelper.BuildCookiePrincipalAsync(_userManager, user);
             await HttpContext.SignInAsync(
                 CookieAuthenticationDefaults.AuthenticationScheme,
@@ -327,7 +349,7 @@ namespace IskoFind.Controllers
             {
                 UserName = trimmedEmail,
                 Email = trimmedEmail,
-                EmailConfirmed = true,
+                EmailConfirmed = false,
                 FullName = fullName,
                 StudentNumber = trimmedStudentNumber,
                 Campus = string.IsNullOrWhiteSpace(model.Campus) ? "PUP Sta. Mesa (Main Campus)" : model.Campus.Trim(),
@@ -348,14 +370,7 @@ namespace IskoFind.Controllers
 
             await _userManager.AddToRoleAsync(user, PupAuthHelper.RoleStudent);
 
-            var principal = await PupAuthHelper.BuildCookiePrincipalAsync(_userManager, user);
-            await HttpContext.SignInAsync(
-                CookieAuthenticationDefaults.AuthenticationScheme,
-                principal,
-                new AuthenticationProperties { IsPersistent = false });
-
-            HttpContext.Session.SetString(PupAuthHelper.SessionKeyUserId, user.Id);
-            TempData["ToastSuccess"] = "PUP WebMail verified! Welcome to Hanapp.";
+            TempData["ToastSuccess"] = "Account created, pending PUP WebMail verification. Please use 'Sign in with Microsoft' to verify and sign in immediately.";
             return RedirectToAction("Index");
         }
 
@@ -428,8 +443,16 @@ namespace IskoFind.Controllers
                         ItemId = itemId,
                         CreatedAt = DateTime.UtcNow
                     });
-                    await _dbContext.SaveChangesAsync();
-                    TempData["ToastSuccess"] = "Saved post to Favorites!";
+                    try
+                    {
+                        await _dbContext.SaveChangesAsync();
+                        TempData["ToastSuccess"] = "Saved post to Favorites!";
+                    }
+                    catch (DbUpdateException)
+                    {
+                        // Concurrent duplicate bookmark insert; treat as already saved.
+                        TempData["ToastSuccess"] = "Saved post to Favorites!";
+                    }
                 }
             }
 
@@ -485,56 +508,62 @@ namespace IskoFind.Controllers
                 item.Description = item.IdentifyingFeatures.Trim();
             }
 
+            var activeLocations = await GetActiveLocationsAsync();
+            var trimmedCategory = item.Category?.Trim() ?? string.Empty;
+            var trimmedLocation = item.Location?.Trim() ?? string.Empty;
+
             ModelState.Clear();
             if (string.IsNullOrWhiteSpace(item.Title))
                 ModelState.AddModelError("Item.Title", "Item Name is required.");
-            if (string.IsNullOrWhiteSpace(item.Category))
-                ModelState.AddModelError("Item.Category", "Category is required.");
-            if (string.IsNullOrWhiteSpace(item.Location))
-                ModelState.AddModelError("Item.Location", "Location Last Seen/Found is required.");
-            if (string.IsNullOrWhiteSpace(vm.Date))
-                ModelState.AddModelError("Date", "Date is required.");
-            if (string.IsNullOrWhiteSpace(vm.Time))
-                ModelState.AddModelError("Time", "Time is required.");
+            if (string.IsNullOrWhiteSpace(trimmedCategory) ||
+                !IskoFindConstants.Categories.Contains(trimmedCategory, StringComparer.OrdinalIgnoreCase))
+                ModelState.AddModelError("Item.Category", "Please select a valid item category.");
+            if (string.IsNullOrWhiteSpace(trimmedLocation) ||
+                !activeLocations.Contains(trimmedLocation, StringComparer.OrdinalIgnoreCase))
+                ModelState.AddModelError("Item.Location", "Please select a valid campus location.");
+            DateTime parsedDate = default;
+            TimeSpan parsedTime = default;
+            if (string.IsNullOrWhiteSpace(vm.Date) ||
+                !DateTime.TryParseExact(vm.Date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsedDate))
+                ModelState.AddModelError("Date", "Please enter a valid date (YYYY-MM-DD).");
+            if (string.IsNullOrWhiteSpace(vm.Time) ||
+                !TimeSpan.TryParse(vm.Time.Trim(), CultureInfo.InvariantCulture, out parsedTime))
+                ModelState.AddModelError("Time", "Please enter a valid time.");
             if (string.IsNullOrWhiteSpace(item.IdentifyingFeatures))
                 ModelState.AddModelError("Item.IdentifyingFeatures", "Identifying Features are required.");
 
-            string? savedRelativeImagePath = null;
+            string? validatedExt = null;
             if (photoFile != null && photoFile.Length > 0)
             {
-                var ext = Path.GetExtension(photoFile.FileName);
-                if (string.IsNullOrWhiteSpace(ext) || !AllowedImageExtensions.Contains(ext))
+                var (isValid, errorMsg, ext) = await FileUploadHelper.ValidateImageAsync(photoFile);
+                if (!isValid)
                 {
-                    ModelState.AddModelError("photoFile", "Only JPG, PNG, WEBP, or GIF image files are allowed.");
-                }
-                else if (photoFile.Length > MaxUploadBytes)
-                {
-                    ModelState.AddModelError("photoFile", "Uploaded image must not exceed 5 MB.");
+                    ModelState.AddModelError("photoFile", errorMsg ?? "Invalid image upload.");
                 }
                 else
                 {
-                    savedRelativeImagePath = await SaveUploadedImageAsync(photoFile, "items");
+                    validatedExt = ext;
                 }
             }
 
             if (!ModelState.IsValid)
             {
                 vm.CurrentUser = user;
-                vm.CampusLocations = await GetActiveLocationsAsync();
+                vm.CampusLocations = activeLocations;
                 vm.UnreadMessagesCount = await GetUnreadCountAsync(user.Id);
                 vm.IsModerator = await _userManager.IsInRoleAsync(user, PupAuthHelper.RoleAdmin);
-                TempData["ToastError"] = "Please fill in all required fields before submitting.";
+                TempData["ToastError"] = "Please fill in all required fields with valid values before submitting.";
                 return View(vm);
             }
 
-            var datePart = DateTime.TryParseExact(vm.Date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
-                ? d.Date
-                : DateTime.UtcNow.Date;
+            string? savedRelativeImagePath = null;
+            if (photoFile != null && photoFile.Length > 0 && !string.IsNullOrEmpty(validatedExt))
+            {
+                savedRelativeImagePath = await FileUploadHelper.SavePublicItemImageAsync(_environment, photoFile, validatedExt);
+            }
 
-            var timePart = TimeSpan.TryParse(vm.Time.Trim(), CultureInfo.InvariantCulture, out var t)
-                ? t
-                : TimeSpan.Zero;
-
+            var canonicalCategory = IskoFindConstants.Categories.First(c => string.Equals(c, trimmedCategory, StringComparison.OrdinalIgnoreCase));
+            var canonicalLocation = activeLocations.First(l => string.Equals(l, trimmedLocation, StringComparison.OrdinalIgnoreCase));
             var normalizedType = PupAuthHelper.NormalizeItemType(item.ItemType);
 
             var entity = new Item
@@ -542,12 +571,12 @@ namespace IskoFind.Controllers
                 UserId = user.Id,
                 ItemType = normalizedType,
                 Title = item.Title.Trim(),
-                Category = item.Category.Trim(),
+                Category = canonicalCategory,
                 Description = item.Description.Trim(),
                 IdentifyingFeatures = item.IdentifyingFeatures.Trim(),
-                DateOccurred = DateTime.SpecifyKind(datePart.Add(timePart), DateTimeKind.Utc),
+                DateOccurred = DateTime.SpecifyKind(parsedDate.Date.Add(parsedTime), DateTimeKind.Utc),
                 Campus = string.IsNullOrWhiteSpace(item.Campus) ? "PUP Sta. Mesa (Main Campus)" : item.Campus.Trim(),
-                Location = item.Location.Trim(),
+                Location = canonicalLocation,
                 SpecificSpot = string.IsNullOrWhiteSpace(item.SpecificSpot) ? null : item.SpecificSpot.Trim(),
                 CurrentCustody = string.IsNullOrWhiteSpace(item.CurrentCustody) ? "With Poster" : item.CurrentCustody.Trim(),
                 SecretDetail = string.IsNullOrWhiteSpace(item.SecretDetail) ? null : item.SecretDetail.Trim(),
@@ -567,8 +596,19 @@ namespace IskoFind.Controllers
                 });
             }
 
-            _dbContext.Items.Add(entity);
-            await _dbContext.SaveChangesAsync();
+            try
+            {
+                _dbContext.Items.Add(entity);
+                await _dbContext.SaveChangesAsync();
+            }
+            catch
+            {
+                if (!string.IsNullOrEmpty(savedRelativeImagePath))
+                {
+                    FileUploadHelper.DeleteStoredFile(_environment, savedRelativeImagePath);
+                }
+                throw;
+            }
 
             TempData["ToastSuccess"] = $"{(entity.ItemType == "found" ? "Found" : "Lost")} item report published to the feed!";
             return RedirectToAction("Index", new { tab = entity.ItemType });
@@ -581,19 +621,37 @@ namespace IskoFind.Controllers
             var user = await GetCurrentUserAsync();
             if (user == null) return RedirectToAction("Index");
 
-            var item = await _dbContext.Items.FirstOrDefaultAsync(i => i.ItemId == itemId);
+            var item = await _dbContext.Items.FirstOrDefaultAsync(i => i.ItemId == itemId && !i.IsHidden);
             if (item != null)
             {
+                var alreadyReported = await _dbContext.Reports.AnyAsync(r =>
+                    r.ItemId == item.ItemId &&
+                    r.ReporterId == user.Id &&
+                    r.Status == "Pending");
+
+                if (alreadyReported)
+                {
+                    TempData["ToastSuccess"] = "You have already flagged this listing for OSAS Moderator review.";
+                    return RedirectToAction("Index");
+                }
+
                 var normalizedReason = string.IsNullOrWhiteSpace(reason)
                     ? "Suspicious post flagged by student"
                     : reason.Trim();
+                if (normalizedReason.Length > 150) normalizedReason = normalizedReason[..150];
+
+                var normalizedDescription = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+                if (normalizedDescription != null && normalizedDescription.Length > 1000)
+                {
+                    normalizedDescription = normalizedDescription[..1000];
+                }
 
                 _dbContext.Reports.Add(new Report
                 {
                     ItemId = item.ItemId,
                     ReporterId = user.Id,
                     Reason = normalizedReason,
-                    Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim(),
+                    Description = normalizedDescription,
                     Status = "Pending",
                     CreatedAt = DateTime.UtcNow
                 });
@@ -636,6 +694,18 @@ namespace IskoFind.Controllers
                 return RedirectToAction("Index");
             }
 
+            if (item.Status is "Reunited" or "Successfully Returned")
+            {
+                TempData["ToastSuccess"] = "This item is already marked as Reunited.";
+                return RedirectToAction("Index");
+            }
+
+            if (!isAdmin && item.Claims.Any(c => c.IsDisputed || c.Status == "Disputed"))
+            {
+                TempData["ToastError"] = "This listing has an active dispute and must be resolved by OSAS Moderation.";
+                return RedirectToAction("Index");
+            }
+
             item.Status = "Reunited";
             item.ModerationStatus = "Archived";
             item.UpdatedAt = DateTime.UtcNow;
@@ -643,25 +713,6 @@ namespace IskoFind.Controllers
             await _dbContext.SaveChangesAsync();
             TempData["ToastSuccess"] = "Item marked as Reunited!";
             return RedirectToAction("Index");
-        }
-
-        private async Task<string> SaveUploadedImageAsync(IFormFile file, string subfolder)
-        {
-            var webRoot = string.IsNullOrWhiteSpace(_environment.WebRootPath)
-                ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
-                : _environment.WebRootPath;
-
-            var uploadDir = Path.Combine(webRoot, "uploads", subfolder);
-            Directory.CreateDirectory(uploadDir);
-
-            var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
-            var fileName = $"{Guid.NewGuid():N}{ext}";
-            var fullPath = Path.Combine(uploadDir, fileName);
-
-            await using var stream = new FileStream(fullPath, FileMode.Create);
-            await file.CopyToAsync(stream);
-
-            return $"/uploads/{subfolder}/{fileName}";
         }
     }
 }

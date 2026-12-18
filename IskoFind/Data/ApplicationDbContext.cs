@@ -116,7 +116,11 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
             .IsRequired(false)
             .OnDelete(DeleteBehavior.NoAction);
 
-        // Conversations belong to an item and an initiating user.
+        // Conversations belong to an item and an initiating user (one thread per initiator per item).
+        modelBuilder.Entity<Conversation>()
+            .HasIndex(c => new { c.ItemId, c.InitiatorId })
+            .IsUnique();
+
         modelBuilder.Entity<Conversation>()
             .HasOne(c => c.Item)
             .WithMany(i => i.Conversations)

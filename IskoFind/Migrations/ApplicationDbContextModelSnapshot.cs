@@ -285,7 +285,8 @@ namespace IskoFind.Migrations
 
                     b.HasIndex("InitiatorId");
 
-                    b.HasIndex("ItemId");
+                    b.HasIndex("ItemId", "InitiatorId")
+                        .IsUnique();
 
                     b.ToTable("Conversations");
                 });
