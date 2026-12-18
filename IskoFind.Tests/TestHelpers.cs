@@ -13,12 +13,15 @@ using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Metadata.Profiles.Exif;
+using SixLabors.ImageSharp.PixelFormats;
 using SecurityClaim = System.Security.Claims.Claim;
 
 namespace IskoFind.Tests;
@@ -33,7 +36,7 @@ internal sealed class TestEnvironment : IDisposable
     public IConfiguration Configuration { get; }
     public string TempRoot { get; }
 
-    public TestEnvironment()
+    public TestEnvironment(params IInterceptor[] interceptors)
     {
         TempRoot = Path.Combine(Path.GetTempPath(), "IskoFindTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(TempRoot, "wwwroot"));
@@ -41,11 +44,15 @@ internal sealed class TestEnvironment : IDisposable
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
 
-        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(_connection)
-            .Options;
+        var optionsBuilder = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(_connection);
 
-        DbContext = new ApplicationDbContext(options);
+        if (interceptors.Length > 0)
+        {
+            optionsBuilder.AddInterceptors(interceptors);
+        }
+
+        DbContext = new ApplicationDbContext(optionsBuilder.Options);
         DbContext.Database.EnsureCreated();
 
         var userStore = new UserStore<ApplicationUser>(DbContext);
@@ -119,10 +126,14 @@ internal sealed class TestEnvironment : IDisposable
         return user;
     }
 
-    public static void AttachHttpContext(Controller controller, ApplicationUser? user, bool isAdmin = false)
+    public static RecordingAuthenticationService AttachHttpContext(
+        Controller controller,
+        ApplicationUser? user,
+        bool isAdmin = false)
     {
+        var authService = new RecordingAuthenticationService();
         var services = new ServiceCollection();
-        services.AddSingleton<IAuthenticationService, NoOpAuthenticationService>();
+        services.AddSingleton<IAuthenticationService>(authService);
         services.AddSingleton<IUrlHelperFactory, UrlHelperFactory>();
         var sp = services.BuildServiceProvider();
 
@@ -155,6 +166,31 @@ internal sealed class TestEnvironment : IDisposable
         };
         controller.TempData = new TempDataDictionary(httpContext, new InMemoryTempDataProvider());
         controller.Url = new StubUrlHelper();
+        return authService;
+    }
+
+    public static IFormFile CreateFormFile(string fileName, string contentType, byte[] bytes)
+    {
+        var stream = new MemoryStream(bytes);
+        return new FormFile(stream, 0, bytes.Length, "file", fileName)
+        {
+            Headers = new HeaderDictionary(),
+            ContentType = contentType
+        };
+    }
+
+    public static byte[] CreateValidPngBytes(int width = 10, int height = 10, bool withExif = false)
+    {
+        using var img = new Image<Rgba32>(width, height);
+        if (withExif)
+        {
+            var exif = new ExifProfile();
+            exif.SetValue(ExifTag.Software, "SensitiveTestCamera");
+            img.Metadata.ExifProfile = exif;
+        }
+        using var ms = new MemoryStream();
+        img.SaveAsPng(ms);
+        return ms.ToArray();
     }
 
     public void Dispose()
@@ -199,14 +235,29 @@ internal sealed class TestEnvironment : IDisposable
         public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
     }
 
-    private sealed class NoOpAuthenticationService : IAuthenticationService
+    internal sealed class RecordingAuthenticationService : IAuthenticationService
     {
+        public int SignInCount { get; private set; }
+        public int SignOutCount { get; private set; }
+        public ClaimsPrincipal? LastSignedInPrincipal { get; private set; }
+
         public Task<AuthenticateResult> AuthenticateAsync(HttpContext context, string? scheme) =>
             Task.FromResult(AuthenticateResult.NoResult());
         public Task ChallengeAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => Task.CompletedTask;
         public Task ForbidAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => Task.CompletedTask;
-        public Task SignInAsync(HttpContext context, string? scheme, ClaimsPrincipal principal, AuthenticationProperties? properties) => Task.CompletedTask;
-        public Task SignOutAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => Task.CompletedTask;
+
+        public Task SignInAsync(HttpContext context, string? scheme, ClaimsPrincipal principal, AuthenticationProperties? properties)
+        {
+            SignInCount++;
+            LastSignedInPrincipal = principal;
+            return Task.CompletedTask;
+        }
+
+        public Task SignOutAsync(HttpContext context, string? scheme, AuthenticationProperties? properties)
+        {
+            SignOutCount++;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class StubUrlHelper : IUrlHelper

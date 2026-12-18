@@ -3,104 +3,81 @@ using IskoFind.Controllers;
 using IskoFind.Models;
 using IskoFind.Models.Entities;
 using IskoFind.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Metadata.Profiles.Exif;
 using SixLabors.ImageSharp.PixelFormats;
 using ClaimEntity = IskoFind.Models.Entities.Claim;
 
 namespace IskoFind.Tests;
 
+[TestFixture]
 public class SecurityAndWorkflowTests
 {
-    private static IFormFile CreateFormFile(string fileName, string contentType, byte[] bytes)
-    {
-        var stream = new MemoryStream(bytes);
-        return new FormFile(stream, 0, bytes.Length, "file", fileName)
-        {
-            Headers = new HeaderDictionary(),
-            ContentType = contentType
-        };
-    }
-
-    private static byte[] CreateValidPngBytes(int width = 10, int height = 10, bool withExif = false)
-    {
-        using var img = new Image<Rgba32>(width, height);
-        if (withExif)
-        {
-            var exif = new ExifProfile();
-            exif.SetValue(ExifTag.Software, "SensitiveTestCamera");
-            img.Metadata.ExifProfile = exif;
-        }
-        using var ms = new MemoryStream();
-        img.SaveAsPng(ms);
-        return ms.ToArray();
-    }
-
-    [Fact]
+    [Test]
     public async Task FileUploadHelper_RejectsSpoofedAndMalformedImages_AcceptsAndReencodesValidPng()
     {
         // 1. Spoofed HTML disguised as .jpg
         var htmlBytes = Encoding.UTF8.GetBytes("<html><script>alert(1)</script></html>");
-        var spoofed = CreateFormFile("evil.jpg", "image/jpeg", htmlBytes);
+        var spoofed = TestEnvironment.CreateFormFile("evil.jpg", "image/jpeg", htmlBytes);
         var (spoofOk, spoofErr, _) = await FileUploadHelper.ValidateImageAsync(spoofed);
-        Assert.False(spoofOk);
-        Assert.NotNull(spoofErr);
+        Assert.That(spoofOk, Is.False);
+        Assert.That(spoofErr, Is.Not.Null);
 
         // 2. Valid PNG magic bytes followed by corrupted/malformed body
         var malformedPngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0xFF, 0xFF };
-        var malformedPng = CreateFormFile("corrupt.png", "image/png", malformedPngBytes);
+        var malformedPng = TestEnvironment.CreateFormFile("corrupt.png", "image/png", malformedPngBytes);
         var (malformedOk, malformedErr, _) = await FileUploadHelper.ValidateImageAsync(malformedPng);
-        Assert.False(malformedOk);
-        Assert.NotNull(malformedErr);
+        Assert.That(malformedOk, Is.False);
+        Assert.That(malformedErr, Is.Not.Null);
 
         // 3. Real decodable PNG with EXIF metadata
-        var validPngBytes = CreateValidPngBytes(16, 16, withExif: true);
-        var validPng = CreateFormFile("id.png", "image/png", validPngBytes);
+        var validPngBytes = TestEnvironment.CreateValidPngBytes(16, 16, withExif: true);
+        var validPng = TestEnvironment.CreateFormFile("id.png", "image/png", validPngBytes);
         var (pngOk, pngErr, ext) = await FileUploadHelper.ValidateImageAsync(validPng);
-        Assert.True(pngOk);
-        Assert.Null(pngErr);
-        Assert.Equal(".png", ext);
+        Assert.That(pngOk, Is.True);
+        Assert.That(pngErr, Is.Null);
+        Assert.That(ext, Is.EqualTo(".png"));
     }
 
-    [Fact]
+    [Test]
     public async Task FileUploadHelper_StoresReencodedClaimProofOutsideWebRoot_StripsMetadata_AndBlocksTraversal()
     {
         using var env = new TestEnvironment();
-        var validPngBytes = CreateValidPngBytes(16, 16, withExif: true);
-        var validPng = CreateFormFile("id.png", "image/png", validPngBytes);
+        var validPngBytes = TestEnvironment.CreateValidPngBytes(16, 16, withExif: true);
+        var validPng = TestEnvironment.CreateFormFile("id.png", "image/png", validPngBytes);
 
         var stored = await FileUploadHelper.SavePrivateClaimProofAsync(env.WebHostEnvironment, validPng, ".png");
-        Assert.StartsWith(FileUploadHelper.PrivateClaimPrefix, stored);
+        Assert.That(stored, Does.StartWith(FileUploadHelper.PrivateClaimPrefix));
 
         var (resolvedPath, contentType) = FileUploadHelper.ResolveClaimProofFile(env.WebHostEnvironment, stored);
-        Assert.NotNull(resolvedPath);
-        Assert.Equal("image/png", contentType);
-        Assert.DoesNotContain("wwwroot", resolvedPath!, StringComparison.OrdinalIgnoreCase);
+        Assert.That(resolvedPath, Is.Not.Null);
+        Assert.That(contentType, Is.EqualTo("image/png"));
+        Assert.That(resolvedPath!, Does.Not.Contain("wwwroot").IgnoreCase);
 
         // Verify EXIF metadata was stripped on re-encode
         using (var savedImg = await Image.LoadAsync(resolvedPath!))
         {
-            Assert.Null(savedImg.Metadata.ExifProfile);
+            Assert.That(savedImg.Metadata.ExifProfile, Is.Null);
         }
 
         var (traversalPath, _) = FileUploadHelper.ResolveClaimProofFile(
             env.WebHostEnvironment,
             "private:claims/../../appsettings.json");
-        Assert.Null(traversalPath);
+        Assert.That(traversalPath, Is.Null);
     }
 
-    [Fact]
+    [Test]
     public async Task PupAuthHelper_AccountLinking_PreventsPreHijack_VerifiedLocalTakeover_AndOidTenantMismatch()
     {
         using var env = new TestEnvironment();
 
         // 1. Unverified local account -> Entra link clears unverified password
-        var unverifiedLocal = await env.CreateUserAsync(
+        await env.CreateUserAsync(
             "unverified@iskolarngbayan.pup.edu.ph",
             "Unverified Student",
             studentNumber: "2023-00001-MN-0",
@@ -116,9 +93,9 @@ public class SecurityAndWorkflowTests
             entraObjectId: "oid-12345",
             entraTenantId: "tid-99999");
 
-        Assert.NotNull(linked);
-        Assert.True(linked!.EmailConfirmed);
-        Assert.Null(linked.PasswordHash);
+        Assert.That(linked, Is.Not.Null);
+        Assert.That(linked!.EmailConfirmed, Is.True);
+        Assert.That(linked.PasswordHash, Is.Null);
 
         // 2. Mismatched OID for same email -> rejected
         var oidMismatch = await PupAuthHelper.FindOrCreateEntraUserAsync(
@@ -129,7 +106,7 @@ public class SecurityAndWorkflowTests
             "Attacker",
             entraObjectId: "oid-attacker",
             entraTenantId: "tid-99999");
-        Assert.Null(oidMismatch);
+        Assert.That(oidMismatch, Is.Null);
 
         // 3. Mismatched Tenant ID for same OID -> rejected
         var tidMismatch = await PupAuthHelper.FindOrCreateEntraUserAsync(
@@ -140,7 +117,7 @@ public class SecurityAndWorkflowTests
             "Unverified Student",
             entraObjectId: "oid-12345",
             entraTenantId: "tid-other");
-        Assert.Null(tidMismatch);
+        Assert.That(tidMismatch, Is.Null);
 
         // 4. Verified local password account (e.g. seeded Admin) -> NOT auto-linked by email alone
         await env.CreateUserAsync(
@@ -158,7 +135,7 @@ public class SecurityAndWorkflowTests
             "External User",
             entraObjectId: "oid-external",
             entraTenantId: "tid-99999");
-        Assert.Null(takeoverAttempt);
+        Assert.That(takeoverAttempt, Is.Null);
 
         // 5. Unauthenticated principal with session key set must NOT resolve a user
         var controller = new HomeController(
@@ -177,10 +154,10 @@ public class SecurityAndWorkflowTests
             env.DbContext,
             env.UserManager,
             env.RoleManager);
-        Assert.Null(resolved);
+        Assert.That(resolved, Is.Null);
     }
 
-    [Fact]
+    [Test]
     public async Task HomeController_Index_DashboardCountsAndRecentlyAdded_ReflectDatabaseState()
     {
         using var env = new TestEnvironment();
@@ -195,13 +172,15 @@ public class SecurityAndWorkflowTests
 
         // 1. Empty database (logged out)
         TestEnvironment.AttachHttpContext(controller, null);
-        var emptyView = Assert.IsType<ViewResult>(await controller.Index());
-        var emptyVm = Assert.IsType<DashboardViewModel>(emptyView.Model);
-        Assert.Equal(0, emptyVm.FoundItemsCount);
-        Assert.Equal(0, emptyVm.LostItemsCount);
-        Assert.Equal(0, emptyVm.TotalVisibleItemsCount);
-        Assert.Equal(0, emptyVm.ReunitedItemsCount);
-        Assert.Empty(emptyVm.RecentItems);
+        var emptyView = (await controller.Index()) as ViewResult;
+        Assert.That(emptyView, Is.Not.Null);
+        var emptyVm = emptyView!.Model as DashboardViewModel;
+        Assert.That(emptyVm, Is.Not.Null);
+        Assert.That(emptyVm!.FoundItemsCount, Is.EqualTo(0));
+        Assert.That(emptyVm.LostItemsCount, Is.EqualTo(0));
+        Assert.That(emptyVm.TotalVisibleItemsCount, Is.EqualTo(0));
+        Assert.That(emptyVm.ReunitedItemsCount, Is.EqualTo(0));
+        Assert.That(emptyVm.RecentItems, Is.Empty);
 
         // 2. Add found, lost, hidden, and reunited items
         var now = DateTime.UtcNow;
@@ -268,35 +247,39 @@ public class SecurityAndWorkflowTests
 
         // 3. Logged-in user on "lost" tab: counts must still reflect ALL visible items, not just the filtered tab
         TestEnvironment.AttachHttpContext(controller, owner);
-        var lostTabView = Assert.IsType<ViewResult>(await controller.Index(tab: "lost"));
-        var lostTabVm = Assert.IsType<DashboardViewModel>(lostTabView.Model);
+        var lostTabView = (await controller.Index(tab: "lost")) as ViewResult;
+        Assert.That(lostTabView, Is.Not.Null);
+        var lostTabVm = lostTabView!.Model as DashboardViewModel;
+        Assert.That(lostTabVm, Is.Not.Null);
 
-        Assert.Single(lostTabVm.Items); // filtered feed shows only the 1 visible lost item
-        Assert.Equal(1, lostTabVm.FoundItemsCount);
-        Assert.Equal(1, lostTabVm.LostItemsCount);
-        Assert.Equal(2, lostTabVm.TotalVisibleItemsCount);
-        Assert.Equal(1, lostTabVm.ReunitedItemsCount);
+        Assert.That(lostTabVm!.Items, Has.Count.EqualTo(1));
+        Assert.That(lostTabVm.FoundItemsCount, Is.EqualTo(1));
+        Assert.That(lostTabVm.LostItemsCount, Is.EqualTo(1));
+        Assert.That(lostTabVm.TotalVisibleItemsCount, Is.EqualTo(2));
+        Assert.That(lostTabVm.ReunitedItemsCount, Is.EqualTo(1));
 
         // Recently Added must exclude hiddenItem and reunitedItem, ordered newest-first
-        Assert.Equal(2, lostTabVm.RecentItems.Count);
-        Assert.Equal("Black Wallet", lostTabVm.RecentItems[0].Title);
-        Assert.Equal("foundtest", lostTabVm.RecentItems[1].Title);
+        Assert.That(lostTabVm.RecentItems, Has.Count.EqualTo(2));
+        Assert.That(lostTabVm.RecentItems[0].Title, Is.EqualTo("Black Wallet"));
+        Assert.That(lostTabVm.RecentItems[1].Title, Is.EqualTo("foundtest"));
 
         // 4. Delete reunitedItem -> counts and RecentItems update immediately
         env.DbContext.Items.Remove(reunitedItem);
         await env.DbContext.SaveChangesAsync();
 
-        TestEnvironment.AttachHttpContext(controller, null); // logged-out check
-        var afterDeleteView = Assert.IsType<ViewResult>(await controller.Index());
-        var afterDeleteVm = Assert.IsType<DashboardViewModel>(afterDeleteView.Model);
-        Assert.Equal(1, afterDeleteVm.FoundItemsCount);
-        Assert.Equal(1, afterDeleteVm.LostItemsCount);
-        Assert.Equal(2, afterDeleteVm.TotalVisibleItemsCount);
-        Assert.Equal(0, afterDeleteVm.ReunitedItemsCount);
-        Assert.Equal(2, afterDeleteVm.RecentItems.Count);
+        TestEnvironment.AttachHttpContext(controller, null);
+        var afterDeleteView = (await controller.Index()) as ViewResult;
+        Assert.That(afterDeleteView, Is.Not.Null);
+        var afterDeleteVm = afterDeleteView!.Model as DashboardViewModel;
+        Assert.That(afterDeleteVm, Is.Not.Null);
+        Assert.That(afterDeleteVm!.FoundItemsCount, Is.EqualTo(1));
+        Assert.That(afterDeleteVm.LostItemsCount, Is.EqualTo(1));
+        Assert.That(afterDeleteVm.TotalVisibleItemsCount, Is.EqualTo(2));
+        Assert.That(afterDeleteVm.ReunitedItemsCount, Is.EqualTo(0));
+        Assert.That(afterDeleteVm.RecentItems, Has.Count.EqualTo(2));
     }
 
-    [Fact]
+    [Test]
     public async Task HomeController_Register_SetsEmailConfirmedFalse_AndLoginRejectsUnconfirmed()
     {
         using var env = new TestEnvironment();
@@ -318,14 +301,14 @@ public class SecurityAndWorkflowTests
         });
 
         var created = await env.UserManager.FindByEmailAsync("juan@iskolarngbayan.pup.edu.ph");
-        Assert.NotNull(created);
-        Assert.False(created!.EmailConfirmed);
+        Assert.That(created, Is.Not.Null);
+        Assert.That(created!.EmailConfirmed, Is.False);
 
         await controller.Login("juan@iskolarngbayan.pup.edu.ph", "Password123");
-        Assert.Contains("not been verified", controller.TempData["ToastError"]?.ToString() ?? string.Empty);
+        Assert.That(controller.TempData["ToastError"]?.ToString() ?? string.Empty, Does.Contain("not been verified"));
     }
 
-    [Fact]
+    [Test]
     public async Task MessagesController_EnforcesIdentityVerification_Privacy_AndTwoStepHandover()
     {
         using var env = new TestEnvironment();
@@ -355,58 +338,58 @@ public class SecurityAndWorkflowTests
         TestEnvironment.AttachHttpContext(msgCtrl, claimant);
         await msgCtrl.StartThread(item.ItemId);
         await msgCtrl.StartThread(item.ItemId); // duplicate prevented
-        Assert.Equal(1, await env.DbContext.Conversations.CountAsync());
+        Assert.That(await env.DbContext.Conversations.CountAsync(), Is.EqualTo(1));
 
         var conv = await env.DbContext.Conversations.FirstAsync();
         var claim = await env.DbContext.Claims.FirstAsync();
-        Assert.Null(claim.SubmittedPupIdNumber);
-        Assert.Null(claim.SubmittedPupIdName);
+        Assert.That(claim.SubmittedPupIdNumber, Is.Null);
+        Assert.That(claim.SubmittedPupIdName, Is.Null);
 
         // Finder cannot verify ID before claimant submits ID verification
         TestEnvironment.AttachHttpContext(msgCtrl, finder);
         await msgCtrl.VerifyHandover(conv.ConversationId, "Verified");
         await env.DbContext.Entry(conv).ReloadAsync();
-        Assert.Equal("Awaiting ID Check", conv.HandoverStatus);
+        Assert.That(conv.HandoverStatus, Is.EqualTo("Awaiting ID Check"));
 
         // Claimant submits ID verification -> system message must NOT expose full student ID number
         TestEnvironment.AttachHttpContext(msgCtrl, claimant);
-        var proofFile = CreateFormFile("id.png", "image/png", CreateValidPngBytes());
+        var proofFile = TestEnvironment.CreateFormFile("id.png", "image/png", TestEnvironment.CreateValidPngBytes());
         await msgCtrl.SubmitIdVerification(conv.ConversationId, "2023-00002-MN-0", "Claimant", proofFile);
 
         var sysMessages = await env.DbContext.Messages
             .Where(m => m.ConversationId == conv.ConversationId && m.IsSystemMessage)
             .ToListAsync();
-        Assert.DoesNotContain(sysMessages, m => m.MessageContent.Contains("2023-00002-MN-0", StringComparison.Ordinal));
+        Assert.That(sysMessages.Any(m => m.MessageContent.Contains("2023-00002-MN-0", StringComparison.Ordinal)), Is.False);
 
         // Claimant still cannot self-approve or skip to Completed
         await msgCtrl.VerifyHandover(conv.ConversationId, "Completed");
         await env.DbContext.Entry(conv).ReloadAsync();
-        Assert.Equal("Awaiting ID Check", conv.HandoverStatus);
+        Assert.That(conv.HandoverStatus, Is.EqualTo("Awaiting ID Check"));
 
         // Outsider cannot fetch private ProofImage
         TestEnvironment.AttachHttpContext(msgCtrl, outsider);
         var proofResult = await msgCtrl.ProofImage(claim.ClaimId);
-        Assert.IsType<ForbidResult>(proofResult);
+        Assert.That(proofResult, Is.InstanceOf<ForbidResult>());
 
         // Finder verifies ID -> Verified
         TestEnvironment.AttachHttpContext(msgCtrl, finder);
         await msgCtrl.VerifyHandover(conv.ConversationId, "Verified");
         await env.DbContext.Entry(conv).ReloadAsync();
         await env.DbContext.Entry(claim).ReloadAsync();
-        Assert.Equal("Verified", conv.HandoverStatus);
-        Assert.Equal("Approved", claim.Status);
+        Assert.That(conv.HandoverStatus, Is.EqualTo("Verified"));
+        Assert.That(claim.Status, Is.EqualTo("Approved"));
 
         // Claimant completes handover -> Completed & Item Reunited
         TestEnvironment.AttachHttpContext(msgCtrl, claimant);
         await msgCtrl.VerifyHandover(conv.ConversationId, "Completed");
         await env.DbContext.Entry(conv).ReloadAsync();
         await env.DbContext.Entry(item).ReloadAsync();
-        Assert.Equal("Completed", conv.HandoverStatus);
-        Assert.Equal("Reunited", item.Status);
-        Assert.Equal("Archived", item.ModerationStatus);
+        Assert.That(conv.HandoverStatus, Is.EqualTo("Completed"));
+        Assert.That(item.Status, Is.EqualTo("Reunited"));
+        Assert.That(item.ModerationStatus, Is.EqualTo("Archived"));
     }
 
-    [Fact]
+    [Test]
     public async Task AdminController_ResolveClaim_RequiresSubmittedPupIdBeforeApproval()
     {
         using var env = new TestEnvironment();
@@ -449,7 +432,7 @@ public class SecurityAndWorkflowTests
 
         await adminCtrl.ResolveClaim(claim.ClaimId, "Approve");
         await env.DbContext.Entry(claim).ReloadAsync();
-        Assert.Equal("Disputed", claim.Status);
+        Assert.That(claim.Status, Is.EqualTo("Disputed"));
 
         claim.SubmittedPupIdNumber = "2023-99999-MN-0";
         claim.SubmittedPupIdName = "Claimant Two";
@@ -457,25 +440,25 @@ public class SecurityAndWorkflowTests
 
         await adminCtrl.ResolveClaim(claim.ClaimId, "Approve");
         await env.DbContext.Entry(claim).ReloadAsync();
-        Assert.Equal("Approved", claim.Status);
-        Assert.True(claim.IdVerifiedMatch);
+        Assert.That(claim.Status, Is.EqualTo("Approved"));
+        Assert.That(claim.IdVerifiedMatch, Is.True);
     }
 
-    [Fact]
+    [Test]
     public void LoginView_RemovesUnsupportedWithoutLoginCta_PreservesLoginAndMicrosoftSignIn()
     {
         var viewPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
             "..", "..", "..", "..", "IskoFind", "Views", "Home", "Index.cshtml"));
-        Assert.True(File.Exists(viewPath), $"Expected view at {viewPath}");
+        Assert.That(File.Exists(viewPath), Is.True, $"Expected view at {viewPath}");
 
         var content = File.ReadAllText(viewPath);
-        Assert.DoesNotContain("Report Lost Item without Login", content, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Sign in with Microsoft", content, StringComparison.Ordinal);
-        Assert.Contains("asp-action=\"Login\"", content, StringComparison.Ordinal);
+        Assert.That(content, Does.Not.Contain("Report Lost Item without Login").IgnoreCase);
+        Assert.That(content, Does.Contain("Sign in with Microsoft"));
+        Assert.That(content, Does.Contain("asp-action=\"Login\""));
     }
 
-    [Fact]
+    [Test]
     public async Task HomeController_Index_HidesReunitedItemsFromPublicAndActiveFeeds_PreservesReunitedCountAndAdminView()
     {
         using var env = new TestEnvironment();
@@ -549,29 +532,33 @@ public class SecurityAndWorkflowTests
         foreach (var tab in new[] { "all", "lost", "found", "reunited" })
         {
             var res = await homeCtrl.Index(tab: tab);
-            var view = Assert.IsType<ViewResult>(res);
-            var vm = Assert.IsType<DashboardViewModel>(view.Model);
+            var view = res as ViewResult;
+            Assert.That(view, Is.Not.Null);
+            var vm = view!.Model as DashboardViewModel;
+            Assert.That(vm, Is.Not.Null);
 
-            Assert.DoesNotContain(vm.Items, i => i.Status is "Reunited" or "Successfully Returned");
-            Assert.DoesNotContain(vm.RecentItems, i => i.Status is "Reunited" or "Successfully Returned");
-            Assert.Equal(2, vm.ReunitedItemsCount);
-            Assert.Equal(1, vm.LostItemsCount);
-            Assert.Equal(1, vm.FoundItemsCount);
-            Assert.Equal(2, vm.TotalVisibleItemsCount);
+            Assert.That(vm!.Items.Any(i => i.Status is "Reunited" or "Successfully Returned"), Is.False);
+            Assert.That(vm.RecentItems.Any(i => i.Status is "Reunited" or "Successfully Returned"), Is.False);
+            Assert.That(vm.ReunitedItemsCount, Is.EqualTo(2));
+            Assert.That(vm.LostItemsCount, Is.EqualTo(1));
+            Assert.That(vm.FoundItemsCount, Is.EqualTo(1));
+            Assert.That(vm.TotalVisibleItemsCount, Is.EqualTo(2));
         }
 
         // Admin console still retains reunited items for history and audit.
         var adminCtrl = new AdminController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
         TestEnvironment.AttachHttpContext(adminCtrl, admin, isAdmin: true);
         var adminRes = await adminCtrl.Index();
-        var adminView = Assert.IsType<ViewResult>(adminRes);
-        var adminVm = Assert.IsType<AdminDashboardViewModel>(adminView.Model);
+        var adminView = adminRes as ViewResult;
+        Assert.That(adminView, Is.Not.Null);
+        var adminVm = adminView!.Model as AdminDashboardViewModel;
+        Assert.That(adminVm, Is.Not.Null);
 
-        Assert.Equal(4, adminVm.AllItems.Count);
-        Assert.Equal(2, adminVm.ReunitedItemsCount);
+        Assert.That(adminVm!.AllItems, Has.Count.EqualTo(4));
+        Assert.That(adminVm.ReunitedItemsCount, Is.EqualTo(2));
     }
 
-    [Fact]
+    [Test]
     public async Task StandardNonModeratorUser_CannotAccessAdminOrEscalateRole_AndProfileViewHidesToggle()
     {
         using var env = new TestEnvironment();
@@ -582,40 +569,41 @@ public class SecurityAndWorkflowTests
             isAdmin: false,
             password: "TestClaimant123!");
 
-        Assert.True(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleStudent));
-        Assert.False(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleAdmin));
+        Assert.That(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleStudent), Is.True);
+        Assert.That(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleAdmin), Is.False);
 
         // 1. AdminController has [Authorize(Roles = RoleAdmin)] and rejects non-admin access.
         var authAttr = typeof(AdminController)
-            .GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), inherit: true)
-            .Cast<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>()
+            .GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true)
+            .Cast<AuthorizeAttribute>()
             .FirstOrDefault();
-        Assert.NotNull(authAttr);
-        Assert.Equal(PupAuthHelper.RoleAdmin, authAttr!.Roles);
+        Assert.That(authAttr, Is.Not.Null);
+        Assert.That(authAttr!.Roles, Is.EqualTo(PupAuthHelper.RoleAdmin));
 
         var adminCtrl = new AdminController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
         TestEnvironment.AttachHttpContext(adminCtrl, standardUser, isAdmin: false);
         var adminIndexRes = await adminCtrl.Index();
-        var redirect = Assert.IsType<RedirectToActionResult>(adminIndexRes);
-        Assert.Equal("Index", redirect.ActionName);
-        Assert.Equal("Home", redirect.ControllerName);
+        var redirect = adminIndexRes as RedirectToActionResult;
+        Assert.That(redirect, Is.Not.Null);
+        Assert.That(redirect!.ActionName, Is.EqualTo("Index"));
+        Assert.That(redirect.ControllerName, Is.EqualTo("Home"));
 
         // 2. ProfileController.ToggleModeratorRole forbids non-admin escalation even in Development.
         var profileCtrl = new ProfileController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
         TestEnvironment.AttachHttpContext(profileCtrl, standardUser, isAdmin: false);
         var toggleRes = await profileCtrl.ToggleModeratorRole();
-        Assert.IsType<ForbidResult>(toggleRes);
-        Assert.False(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleAdmin));
+        Assert.That(toggleRes, Is.InstanceOf<ForbidResult>());
+        Assert.That(await env.UserManager.IsInRoleAsync(standardUser, PupAuthHelper.RoleAdmin), Is.False);
 
         // 3. Profile view hides the moderator switcher from non-admin users.
         var profileViewPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
             "..", "..", "..", "..", "IskoFind", "Views", "Profile", "Index.cshtml"));
         var profileContent = File.ReadAllText(profileViewPath);
-        Assert.DoesNotContain("Enable Moderator View", profileContent, StringComparison.Ordinal);
+        Assert.That(profileContent, Does.Not.Contain("Enable Moderator View"));
     }
 
-    [Fact]
+    [Test]
     public async Task LogoAndFaviconAssets_ExistWithTransparentBackground()
     {
         var wwwroot = Path.GetFullPath(Path.Combine(
@@ -626,20 +614,20 @@ public class SecurityAndWorkflowTests
         var faviconPngPath = Path.Combine(wwwroot, "images", "hanapp-favicon.png");
         var faviconIcoPath = Path.Combine(wwwroot, "favicon.ico");
 
-        Assert.True(File.Exists(logoPath));
-        Assert.True(File.Exists(faviconPngPath));
-        Assert.True(File.Exists(faviconIcoPath));
-        Assert.True(new FileInfo(faviconIcoPath).Length > 0);
+        Assert.That(File.Exists(logoPath), Is.True);
+        Assert.That(File.Exists(faviconPngPath), Is.True);
+        Assert.That(File.Exists(faviconIcoPath), Is.True);
+        Assert.That(new FileInfo(faviconIcoPath).Length, Is.GreaterThan(0));
 
         using var logo = await Image.LoadAsync<Rgba32>(logoPath);
-        Assert.Equal(0, logo[0, 0].A);
-        Assert.Equal(0, logo[logo.Width - 1, 0].A);
+        Assert.That(logo[0, 0].A, Is.EqualTo(0));
+        Assert.That(logo[logo.Width - 1, 0].A, Is.EqualTo(0));
 
         using var fav = await Image.LoadAsync<Rgba32>(faviconPngPath);
-        Assert.Equal(0, fav[0, 0].A);
+        Assert.That(fav[0, 0].A, Is.EqualTo(0));
     }
 
-    [Fact]
+    [Test]
     public async Task MessagesController_StartThread_ClaimAndFoundButtons_CreateThreadParticipantsAndClaim_AndReuseExisting()
     {
         using var env = new TestEnvironment();
@@ -680,51 +668,53 @@ public class SecurityAndWorkflowTests
 
         // 1. Click "Claim" on a found item
         var claimRes = await msgCtrl.StartThread(foundItem.ItemId);
-        var claimRedirect = Assert.IsType<RedirectToActionResult>(claimRes);
-        Assert.Equal("Index", claimRedirect.ActionName);
-        var claimConvId = Assert.IsType<int>(claimRedirect.RouteValues!["id"]);
+        var claimRedirect = claimRes as RedirectToActionResult;
+        Assert.That(claimRedirect, Is.Not.Null);
+        Assert.That(claimRedirect!.ActionName, Is.EqualTo("Index"));
+        var claimConvId = (int)claimRedirect.RouteValues!["id"]!;
 
         var claimConv = await env.DbContext.Conversations
             .Include(c => c.Participants)
             .Include(c => c.Claims)
             .FirstOrDefaultAsync(c => c.ConversationId == claimConvId);
-        Assert.NotNull(claimConv);
-        Assert.Equal(2, claimConv!.Participants.Count);
-        var claimRecord = Assert.Single(claimConv.Claims);
-        Assert.Equal(actor.Id, claimRecord.ClaimantId);
-        Assert.Equal(poster.Id, claimRecord.FinderId);
+        Assert.That(claimConv, Is.Not.Null);
+        Assert.That(claimConv!.Participants, Has.Count.EqualTo(2));
+        Assert.That(claimConv.Claims, Has.Count.EqualTo(1));
+        var claimRecord = claimConv.Claims.Single();
+        Assert.That(claimRecord.ClaimantId, Is.EqualTo(actor.Id));
+        Assert.That(claimRecord.FinderId, Is.EqualTo(poster.Id));
 
         // 2. Click "Claim" a second time -> reuses existing thread without creating duplicates
         var repeatRes = await msgCtrl.StartThread(foundItem.ItemId);
-        var repeatRedirect = Assert.IsType<RedirectToActionResult>(repeatRes);
-        Assert.Equal(claimConvId, Assert.IsType<int>(repeatRedirect.RouteValues!["id"]));
-        Assert.Equal(1, await env.DbContext.Conversations.CountAsync(c => c.ItemId == foundItem.ItemId));
+        var repeatRedirect = repeatRes as RedirectToActionResult;
+        Assert.That(repeatRedirect, Is.Not.Null);
+        Assert.That((int)repeatRedirect!.RouteValues!["id"]!, Is.EqualTo(claimConvId));
+        Assert.That(await env.DbContext.Conversations.CountAsync(c => c.ItemId == foundItem.ItemId), Is.EqualTo(1));
 
         // 3. Click "Found" on a lost item
         var foundRes = await msgCtrl.StartThread(lostItem.ItemId);
-        var foundRedirect = Assert.IsType<RedirectToActionResult>(foundRes);
-        Assert.Equal("Index", foundRedirect.ActionName);
-        var foundConvId = Assert.IsType<int>(foundRedirect.RouteValues!["id"]);
+        var foundRedirect = foundRes as RedirectToActionResult;
+        Assert.That(foundRedirect, Is.Not.Null);
+        Assert.That(foundRedirect!.ActionName, Is.EqualTo("Index"));
+        var foundConvId = (int)foundRedirect.RouteValues!["id"]!;
 
         var foundConv = await env.DbContext.Conversations
             .Include(c => c.Participants)
             .Include(c => c.Claims)
             .FirstOrDefaultAsync(c => c.ConversationId == foundConvId);
-        Assert.NotNull(foundConv);
-        Assert.Equal(2, foundConv!.Participants.Count);
-        var foundRecord = Assert.Single(foundConv.Claims);
-        Assert.Equal(poster.Id, foundRecord.ClaimantId);
-        Assert.Equal(actor.Id, foundRecord.FinderId);
+        Assert.That(foundConv, Is.Not.Null);
+        Assert.That(foundConv!.Participants, Has.Count.EqualTo(2));
+        Assert.That(foundConv.Claims, Has.Count.EqualTo(1));
+        var foundRecord = foundConv.Claims.Single();
+        Assert.That(foundRecord.ClaimantId, Is.EqualTo(poster.Id));
+        Assert.That(foundRecord.FinderId, Is.EqualTo(actor.Id));
     }
 
-    [Fact]
+    [Test]
     public async Task SeedDataHelper_RestoresPrimaryAdminRole_KeepsClaimantStudentOnly_AndAvoidsDuplicates()
     {
         using var env = new TestEnvironment();
 
-        // Simulate existing HanAppDb accounts:
-        // 1) testemail accidentally downgraded (isAdmin: false)
-        // 2) claimant.test accidentally given Admin (isAdmin: true)
         var primary = await env.CreateUserAsync(
             SeedDataHelper.PrimaryAdminEmail,
             "Primary Admin",
@@ -744,7 +734,7 @@ public class SecurityAndWorkflowTests
             {
                 ["HanappSeed:Email"] = SeedDataHelper.PrimaryAdminEmail,
                 ["HanappSeed:Password"] = "PrimaryPassword123!",
-                ["HanappSeed:MakeAdmin"] = "false", // Even if omitted/false, PrimaryAdminEmail must stay Admin
+                ["HanappSeed:MakeAdmin"] = "false",
                 ["HanappSeed:SecondaryUser:Email"] = SeedDataHelper.SecondaryStandardEmail,
                 ["HanappSeed:SecondaryUser:Password"] = "TestClaimant123!",
                 ["HanappSeed:SecondaryUser:FullName"] = "Juan Dela Cruz (Test Claimant)",
@@ -752,30 +742,28 @@ public class SecurityAndWorkflowTests
             })
             .Build();
 
-        // Run twice to ensure idempotency and no duplicates
         await SeedDataHelper.ReconcileAndSeedAsync(
             env.DbContext, env.UserManager, env.RoleManager, config, isDevelopment: true);
         await SeedDataHelper.ReconcileAndSeedAsync(
             env.DbContext, env.UserManager, env.RoleManager, config, isDevelopment: false);
 
-        Assert.Equal(1, await env.DbContext.Users.CountAsync(u => u.Email == SeedDataHelper.PrimaryAdminEmail));
-        Assert.Equal(1, await env.DbContext.Users.CountAsync(u => u.Email == SeedDataHelper.SecondaryStandardEmail));
+        Assert.That(await env.DbContext.Users.CountAsync(u => u.Email == SeedDataHelper.PrimaryAdminEmail), Is.EqualTo(1));
+        Assert.That(await env.DbContext.Users.CountAsync(u => u.Email == SeedDataHelper.SecondaryStandardEmail), Is.EqualTo(1));
 
-        Assert.True(await env.UserManager.IsInRoleAsync(primary, PupAuthHelper.RoleAdmin));
-        Assert.True(await env.UserManager.IsInRoleAsync(primary, PupAuthHelper.RoleStudent));
+        Assert.That(await env.UserManager.IsInRoleAsync(primary, PupAuthHelper.RoleAdmin), Is.True);
+        Assert.That(await env.UserManager.IsInRoleAsync(primary, PupAuthHelper.RoleStudent), Is.True);
 
-        Assert.False(await env.UserManager.IsInRoleAsync(claimant, PupAuthHelper.RoleAdmin));
-        Assert.True(await env.UserManager.IsInRoleAsync(claimant, PupAuthHelper.RoleStudent));
+        Assert.That(await env.UserManager.IsInRoleAsync(claimant, PupAuthHelper.RoleAdmin), Is.False);
+        Assert.That(await env.UserManager.IsInRoleAsync(claimant, PupAuthHelper.RoleStudent), Is.True);
 
-        // Verify navbar partial gates Admin Console behind isAdmin
         var navbarPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
             "..", "..", "..", "..", "IskoFind", "Views", "Shared", "_AppNavbar.cshtml"));
         var navbarContent = File.ReadAllText(navbarPath);
-        Assert.Contains("@if (isAdmin)", navbarContent, StringComparison.Ordinal);
+        Assert.That(navbarContent, Does.Contain("@if (isAdmin)"));
     }
 
-    [Fact]
+    [Test]
     public async Task ProfileController_ToggleModeratorRole_ReversiblySwitchesSessionViewMode_WhileKeepingDbAdminRoleIntact()
     {
         using var env = new TestEnvironment();
@@ -791,11 +779,12 @@ public class SecurityAndWorkflowTests
 
         // 1. Admin switches to Student view -> persisted in Session, DB Admin role remains intact
         var toStudent = await profileCtrl.ToggleModeratorRole();
-        var redirect1 = Assert.IsType<RedirectToActionResult>(toStudent);
-        Assert.Equal(nameof(ProfileController.Index), redirect1.ActionName);
-        Assert.True(PupAuthHelper.IsStudentPreviewMode(profileCtrl.HttpContext));
-        Assert.True(await env.UserManager.IsInRoleAsync(adminUser, PupAuthHelper.RoleAdmin));
-        Assert.False(await PupAuthHelper.IsEffectiveAdminViewAsync(profileCtrl.HttpContext, env.UserManager, adminUser));
+        var redirect1 = toStudent as RedirectToActionResult;
+        Assert.That(redirect1, Is.Not.Null);
+        Assert.That(redirect1!.ActionName, Is.EqualTo(nameof(ProfileController.Index)));
+        Assert.That(PupAuthHelper.IsStudentPreviewMode(profileCtrl.HttpContext), Is.True);
+        Assert.That(await env.UserManager.IsInRoleAsync(adminUser, PupAuthHelper.RoleAdmin), Is.True);
+        Assert.That(await PupAuthHelper.IsEffectiveAdminViewAsync(profileCtrl.HttpContext, env.UserManager, adminUser), Is.False);
 
         // 2. While in Student preview mode, AdminController is blocked for that session
         var adminCtrl = new AdminController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
@@ -803,17 +792,19 @@ public class SecurityAndWorkflowTests
         adminCtrl.TempData = profileCtrl.TempData;
         adminCtrl.Url = profileCtrl.Url;
         var blockedAdminRes = await adminCtrl.Index();
-        var blockedRedirect = Assert.IsType<RedirectToActionResult>(blockedAdminRes);
-        Assert.Equal("Home", blockedRedirect.ControllerName);
+        var blockedRedirect = blockedAdminRes as RedirectToActionResult;
+        Assert.That(blockedRedirect, Is.Not.Null);
+        Assert.That(blockedRedirect!.ControllerName, Is.EqualTo("Home"));
 
         // 3. Admin switches back to Admin view -> effective Admin view and AdminController access restored
         var toAdmin = await profileCtrl.ToggleModeratorRole();
-        var redirect2 = Assert.IsType<RedirectToActionResult>(toAdmin);
-        Assert.Equal(nameof(ProfileController.Index), redirect2.ActionName);
-        Assert.False(PupAuthHelper.IsStudentPreviewMode(profileCtrl.HttpContext));
-        Assert.True(await PupAuthHelper.IsEffectiveAdminViewAsync(profileCtrl.HttpContext, env.UserManager, adminUser));
+        var redirect2 = toAdmin as RedirectToActionResult;
+        Assert.That(redirect2, Is.Not.Null);
+        Assert.That(redirect2!.ActionName, Is.EqualTo(nameof(ProfileController.Index)));
+        Assert.That(PupAuthHelper.IsStudentPreviewMode(profileCtrl.HttpContext), Is.False);
+        Assert.That(await PupAuthHelper.IsEffectiveAdminViewAsync(profileCtrl.HttpContext, env.UserManager, adminUser), Is.True);
 
         var allowedAdminRes = await adminCtrl.Index();
-        Assert.IsType<ViewResult>(allowedAdminRes);
+        Assert.That(allowedAdminRes, Is.InstanceOf<ViewResult>());
     }
 }
