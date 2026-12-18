@@ -637,4 +637,82 @@ public class SecurityAndWorkflowTests
         using var fav = await Image.LoadAsync<Rgba32>(faviconPngPath);
         Assert.Equal(0, fav[0, 0].A);
     }
+
+    [Fact]
+    public async Task MessagesController_StartThread_ClaimAndFoundButtons_CreateThreadParticipantsAndClaim_AndReuseExisting()
+    {
+        using var env = new TestEnvironment();
+        var poster = await env.CreateUserAsync("poster.claim@iskolarngbayan.pup.edu.ph", "Poster Student");
+        var actor = await env.CreateUserAsync("actor.claim@iskolarngbayan.pup.edu.ph", "Actor Student");
+
+        var foundItem = new Item
+        {
+            UserId = poster.Id,
+            ItemType = "found",
+            Title = "Found Umbrella",
+            Category = "Personal",
+            Description = "Black umbrella",
+            IdentifyingFeatures = "Wooden handle",
+            Location = "Main Building",
+            DateOccurred = DateTime.UtcNow,
+            Status = "Found",
+            ModerationStatus = "Active"
+        };
+        var lostItem = new Item
+        {
+            UserId = poster.Id,
+            ItemType = "lost",
+            Title = "Lost Calculator",
+            Category = "Electronics",
+            Description = "Scientific calculator",
+            IdentifyingFeatures = "PUP sticker",
+            Location = "CEA",
+            DateOccurred = DateTime.UtcNow,
+            Status = "Lost",
+            ModerationStatus = "Active"
+        };
+        env.DbContext.Items.AddRange(foundItem, lostItem);
+        await env.DbContext.SaveChangesAsync();
+
+        var msgCtrl = new MessagesController(env.DbContext, env.UserManager, env.RoleManager, env.WebHostEnvironment);
+        TestEnvironment.AttachHttpContext(msgCtrl, actor);
+
+        // 1. Click "Claim" on a found item
+        var claimRes = await msgCtrl.StartThread(foundItem.ItemId);
+        var claimRedirect = Assert.IsType<RedirectToActionResult>(claimRes);
+        Assert.Equal("Index", claimRedirect.ActionName);
+        var claimConvId = Assert.IsType<int>(claimRedirect.RouteValues!["id"]);
+
+        var claimConv = await env.DbContext.Conversations
+            .Include(c => c.Participants)
+            .Include(c => c.Claims)
+            .FirstOrDefaultAsync(c => c.ConversationId == claimConvId);
+        Assert.NotNull(claimConv);
+        Assert.Equal(2, claimConv!.Participants.Count);
+        var claimRecord = Assert.Single(claimConv.Claims);
+        Assert.Equal(actor.Id, claimRecord.ClaimantId);
+        Assert.Equal(poster.Id, claimRecord.FinderId);
+
+        // 2. Click "Claim" a second time -> reuses existing thread without creating duplicates
+        var repeatRes = await msgCtrl.StartThread(foundItem.ItemId);
+        var repeatRedirect = Assert.IsType<RedirectToActionResult>(repeatRes);
+        Assert.Equal(claimConvId, Assert.IsType<int>(repeatRedirect.RouteValues!["id"]));
+        Assert.Equal(1, await env.DbContext.Conversations.CountAsync(c => c.ItemId == foundItem.ItemId));
+
+        // 3. Click "Found" on a lost item
+        var foundRes = await msgCtrl.StartThread(lostItem.ItemId);
+        var foundRedirect = Assert.IsType<RedirectToActionResult>(foundRes);
+        Assert.Equal("Index", foundRedirect.ActionName);
+        var foundConvId = Assert.IsType<int>(foundRedirect.RouteValues!["id"]);
+
+        var foundConv = await env.DbContext.Conversations
+            .Include(c => c.Participants)
+            .Include(c => c.Claims)
+            .FirstOrDefaultAsync(c => c.ConversationId == foundConvId);
+        Assert.NotNull(foundConv);
+        Assert.Equal(2, foundConv!.Participants.Count);
+        var foundRecord = Assert.Single(foundConv.Claims);
+        Assert.Equal(poster.Id, foundRecord.ClaimantId);
+        Assert.Equal(actor.Id, foundRecord.FinderId);
+    }
 }
